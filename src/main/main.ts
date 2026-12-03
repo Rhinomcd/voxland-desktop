@@ -53,6 +53,9 @@ function init() {
     } else {
         if (hardwareVideoEncoding) {
             enabledFeatures.add("AcceleratedVideoEncoder");
+            // Chromium skips NVIDIA for VA-API because nvidia-vaapi-driver only decoded; builds with NVENC can encode.
+            // Without NVENC, encoding falls back to software as before.
+            if (isLinux) enabledFeatures.add("VaapiOnNvidiaGPUs");
         }
 
         if (hardwareVideoAcceleration) {

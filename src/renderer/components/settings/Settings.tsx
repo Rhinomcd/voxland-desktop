@@ -54,7 +54,7 @@ const SettingsOptions: Record<string, Array<BooleanSetting | SettingsComponent>>
             key: "hardwareVideoEncoding",
             title: "Video Hardware Encoding",
             description:
-                "Use your GPU to encode your screenshare. This lowers CPU usage, but on some drivers (for example AMD with Mesa 24.3 or newer) viewers will be stuck loading your stream forever.",
+                "Use your GPU to encode your screenshare. This lowers CPU usage, but on some drivers (for example AMD with Mesa 24.3 or newer) viewers will be stuck loading your stream forever. On Linux with NVIDIA, this needs an nvidia-vaapi-driver build with NVENC encode support.",
             disabled: () => !Settings.store.hardwareAcceleration
         }
     ],

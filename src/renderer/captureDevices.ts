@@ -21,13 +21,17 @@ export const openCaptureDevice = (id: string) =>
 
 const THUMBNAIL_WIDTH = 480;
 
-export async function captureDeviceThumbnail(id: string): Promise<string> {
+export async function captureDeviceThumbnail(id: string, signal: AbortSignal): Promise<string> {
     const stream = await openCaptureDevice(id);
+    const release = () => stream.getTracks().forEach(t => t.stop());
+    signal.addEventListener("abort", release, { once: true });
     try {
+        signal.throwIfAborted();
         const video = document.createElement("video");
         video.muted = true;
         video.srcObject = stream;
         await video.play();
+        signal.throwIfAborted();
 
         const canvas = document.createElement("canvas");
         canvas.width = THUMBNAIL_WIDTH;
@@ -35,6 +39,7 @@ export async function captureDeviceThumbnail(id: string): Promise<string> {
         canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
         return canvas.toDataURL("image/jpeg", 0.8);
     } finally {
-        stream.getTracks().forEach(t => t.stop());
+        signal.removeEventListener("abort", release);
+        release();
     }
 }

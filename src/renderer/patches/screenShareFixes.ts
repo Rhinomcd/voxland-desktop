@@ -200,7 +200,12 @@ async function pickStream(mediaDevices: MediaDevices, opts?: DisplayMediaStreamO
     const pick = await openScreenSharePicker([source.device], true).catch(() => null);
     if (!pick) throw aborted();
     await screenShareSession.start(pick).catch(e => logger.error("Failed to set up venmic", e));
-    return openCaptureDevice(source.device.id);
+    try {
+        return await openCaptureDevice(source.device.id);
+    } catch (e) {
+        await screenShareSession.stop();
+        throw e;
+    }
 }
 
 navigator.mediaDevices.getDisplayMedia = async function (opts) {
@@ -225,6 +230,18 @@ navigator.mediaDevices.getDisplayMedia = async function (opts) {
         frameRate
     });
 
+    try {
+        await attachVirtmic(stream);
+    } catch (e) {
+        stream.getTracks().forEach(t => t.stop());
+        await screenShareSession.stop();
+        throw e;
+    }
+
+    return stream;
+};
+
+async function attachVirtmic(stream: MediaStream) {
     const virtmicId = isLinux && (await getVirtmic());
     if (virtmicId) {
         const audio = await navigator.mediaDevices.getUserMedia({
@@ -244,6 +261,4 @@ navigator.mediaDevices.getDisplayMedia = async function (opts) {
         stream.getAudioTracks().forEach(t => stream.removeTrack(t));
         stream.addTrack(audio.getAudioTracks()[0]);
     }
-
-    return stream;
-};
+}

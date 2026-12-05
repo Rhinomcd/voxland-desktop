@@ -102,7 +102,12 @@ function ShareSourceModal({
 }
 
 function DeviceTile({ device, choose }: { device: CaptureDevice; choose: (thumbnail: string) => void }) {
-    const [thumbnail] = useAwaiter(() => captureDeviceThumbnail(device.id), { fallbackValue: "", deps: [device.id] });
+    const [thumbnail, setThumbnail] = useState("");
+    useEffect(() => {
+        const preview = new AbortController();
+        captureDeviceThumbnail(device.id, preview.signal).then(setThumbnail, () => {});
+        return () => preview.abort();
+    }, [device.id]);
 
     return (
         <label className={cl("screen-label")}>

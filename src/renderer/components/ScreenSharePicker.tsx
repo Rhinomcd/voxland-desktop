@@ -10,6 +10,7 @@ import { Button, Card, CogWheel, FormSwitch, Heading, Margins, Paragraph, Span }
 import { classes, Logger, useAwaiter } from "@vencord/types/utils";
 import { closeModal, Modal, openModal, Select, useEffect, useState } from "@vencord/types/webpack/common";
 import type { Dispatch, SetStateAction } from "react";
+import { type CaptureDevice, captureDeviceThumbnail } from "renderer/captureDevices";
 import { State, useSettings, useVesktopState } from "renderer/settings";
 import { isLinux, isWindows } from "renderer/utils";
 import type { StreamPick } from "shared/screenShare";
@@ -34,10 +35,91 @@ type AudioChoice =
 
 type StreamSettings = Omit<StreamPick, "id">;
 
-interface Source {
+export interface Source {
     id: string;
     name: string;
     url: string;
+}
+
+export type ShareSource = { kind: "display" } | { kind: "device"; device: Source };
+
+/** Asked before the system picker, which only offers screens and windows. */
+export function openShareSourcePicker(devices: CaptureDevice[]) {
+    return new Promise<ShareSource>((resolve, reject) => {
+        const key = openModal(
+            props => (
+                <ShareSourceModal
+                    modalProps={props}
+                    devices={devices}
+                    choose={source => {
+                        resolve(source);
+                        closeModal(key);
+                    }}
+                />
+            ),
+            { onCloseCallback: () => reject("Aborted") }
+        );
+    });
+}
+
+function ShareSourceModal({
+    modalProps,
+    devices,
+    choose
+}: {
+    modalProps: any;
+    devices: CaptureDevice[];
+    choose: (source: ShareSource) => void;
+}) {
+    return (
+        <Modal
+            {...modalProps}
+            size="lg"
+            title="Screen Share Picker"
+            actions={[{ text: "Cancel", variant: "secondary", onClick: modalProps.onClose }]}
+        >
+            <Heading tag="h4" className={Margins.bottom8}>
+                Screens and Windows
+            </Heading>
+            <Button variant="primary" onClick={() => choose({ kind: "display" })}>
+                Choose a screen or window
+            </Button>
+
+            <Heading tag="h4" className={classes(Margins.top16, Margins.bottom8)}>
+                Capture Devices
+            </Heading>
+            <div className={cl("screen-grid")}>
+                {devices.map(device => (
+                    <DeviceTile
+                        key={device.id}
+                        device={device}
+                        choose={url => choose({ kind: "device", device: { ...device, url } })}
+                    />
+                ))}
+            </div>
+        </Modal>
+    );
+}
+
+function DeviceTile({ device, choose }: { device: CaptureDevice; choose: (thumbnail: string) => void }) {
+    const [thumbnail, setThumbnail] = useState("");
+    useEffect(() => {
+        const preview = new AbortController();
+        captureDeviceThumbnail(device.id, preview.signal).then(setThumbnail, () => {});
+        return () => preview.abort();
+    }, [device.id]);
+
+    return (
+        <label className={cl("screen-label")}>
+            <input type="radio" className={cl("screen-radio")} name="device" onChange={() => choose(thumbnail)} />
+            {thumbnail ? (
+                <img src={thumbnail} alt="" className={cl("device-thumbnail")} />
+            ) : (
+                <div className={cl("device-thumbnail")} />
+            )}
+            <Paragraph className={cl("screen-name")}>{device.name}</Paragraph>
+        </label>
+    );
 }
 
 export function openScreenSharePicker(screens: Source[], skipPicker: boolean, target: CaptureTarget | null = null) {

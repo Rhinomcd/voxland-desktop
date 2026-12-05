@@ -6,6 +6,8 @@
 
 import { Logger } from "@vencord/types/utils";
 import { FluxDispatcher } from "@vencord/types/webpack/common";
+import { listCaptureDevices, openCaptureDevice } from "renderer/captureDevices";
+import { openScreenSharePicker, openShareSourcePicker } from "renderer/components/ScreenSharePicker";
 import { screenShareSession } from "renderer/ipcCommands";
 import { State } from "renderer/settings";
 import { isLinux } from "renderer/utils";
@@ -184,9 +186,31 @@ async function getVirtmic() {
 }
 
 const originalGetDisplayMedia = navigator.mediaDevices.getDisplayMedia;
+
+const aborted = () => new DOMException("Permission denied", "NotAllowedError");
+
+async function pickStream(mediaDevices: MediaDevices, opts?: DisplayMediaStreamOptions) {
+    const devices = await listCaptureDevices().catch(() => []);
+    if (!devices.length) return originalGetDisplayMedia.call(mediaDevices, opts);
+
+    const source = await openShareSourcePicker(devices).catch(() => null);
+    if (!source) throw aborted();
+    if (source.kind === "display") return originalGetDisplayMedia.call(mediaDevices, opts);
+
+    const pick = await openScreenSharePicker([source.device], true).catch(() => null);
+    if (!pick) throw aborted();
+    await screenShareSession.start(pick).catch(e => logger.error("Failed to set up venmic", e));
+    try {
+        return await openCaptureDevice(source.device.id);
+    } catch (e) {
+        await screenShareSession.stop();
+        throw e;
+    }
+}
+
 navigator.mediaDevices.getDisplayMedia = async function (opts) {
     // our picker runs while this is pending, so the quality is final once it resolves
-    const stream = await originalGetDisplayMedia.call(this, opts);
+    const stream = await pickStream(this, opts);
     const { resolution, frameRate } = getStreamQuality();
     const track = stream.getVideoTracks()[0];
 
@@ -206,6 +230,18 @@ navigator.mediaDevices.getDisplayMedia = async function (opts) {
         frameRate
     });
 
+    try {
+        await attachVirtmic(stream);
+    } catch (e) {
+        stream.getTracks().forEach(t => t.stop());
+        await screenShareSession.stop();
+        throw e;
+    }
+
+    return stream;
+};
+
+async function attachVirtmic(stream: MediaStream) {
     const virtmicId = isLinux && (await getVirtmic());
     if (virtmicId) {
         const audio = await navigator.mediaDevices.getUserMedia({
@@ -225,6 +261,4 @@ navigator.mediaDevices.getDisplayMedia = async function (opts) {
         stream.getAudioTracks().forEach(t => stream.removeTrack(t));
         stream.addTrack(audio.getAudioTracks()[0]);
     }
-
-    return stream;
-};
+}

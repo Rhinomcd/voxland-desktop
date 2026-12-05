@@ -40,6 +40,13 @@
     outline: 2px solid var(--brand-500);
 }
 
+.vcd-screen-picker-device-thumbnail {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+    background: var(--background-secondary);
+}
+
 .vcd-screen-picker-screen-name {
     white-space: nowrap;
     text-overflow: ellipsis;

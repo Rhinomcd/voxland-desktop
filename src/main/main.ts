@@ -10,7 +10,7 @@ import "./ipc";
 import "./rpc";
 import "./userAssets";
 import "./vesktopProtocol";
-import { app, BrowserWindow, nativeTheme } from "electron";
+import { app, BrowserWindow, dialog, nativeTheme, Notification } from "electron";
 import { parseShortcutCommand } from "shared/utils/keybind";
 
 // eslint-disable-next-line no-duplicate-imports
@@ -23,9 +23,12 @@ import { createWindows, mainWin, openDeepLink } from "./mainWindow";
 import { registerMediaPermissionsHandler } from "./mediaPermissions";
 import { registerScreenShareHandler } from "./screenShare";
 import { Settings, State } from "./settings";
+import { createGpuCrashHandler } from "./utils/gpuCrashHandler";
+import { relaunch } from "./utils/relaunch";
 import { setAsDefaultProtocolClient } from "./utils/setAsDefaultProtocolClient";
 import { showWindow } from "./utils/showWindow";
 import { isDeckGameMode } from "./utils/steamOS";
+import { applyVideoHardwareFeatures } from "./utils/videoHardwareFlags";
 
 console.log("Vesktop v" + app.getVersion());
 
@@ -51,21 +54,11 @@ function init() {
         enableHardwareAcceleration = false;
         app.disableHardwareAcceleration();
     } else {
-        if (hardwareVideoEncoding) {
-            enabledFeatures.add("AcceleratedVideoEncoder");
-            // Chromium skips NVIDIA for VA-API because nvidia-vaapi-driver only decoded; builds with NVENC can encode.
-            // Without NVENC, encoding falls back to software as before.
-            if (isLinux) enabledFeatures.add("VaapiOnNvidiaGPUs");
-        }
-
-        if (hardwareVideoAcceleration) {
-            enabledFeatures.add("AcceleratedVideoDecoder");
-
-            if (isLinux) {
-                enabledFeatures.add("AcceleratedVideoDecodeLinuxGL");
-                enabledFeatures.add("AcceleratedVideoDecodeLinuxZeroCopyGL");
-            }
-        }
+        applyVideoHardwareFeatures(enabledFeatures, disabledFeatures, {
+            isLinux,
+            hardwareVideoAcceleration,
+            hardwareVideoEncoding
+        });
     }
 
     if (disableSmoothScroll) {
@@ -103,6 +96,41 @@ function init() {
 
     // In the Flatpak on SteamOS the theme is detected as light, but SteamOS only has a dark mode, so we just override it
     if (isDeckGameMode) nativeTheme.themeSource = "dark";
+
+    const activeNotifications = new Set<Notification>();
+    const handleGpuCrash = createGpuCrashHandler({
+        isHardwareEncodingActive: () => enableHardwareAcceleration && Boolean(Settings.store.hardwareVideoEncoding),
+        log: message => console.warn(message),
+        notify: ({ title, body, onClick }) => {
+            if (!app.isReady() || !Notification.isSupported()) return;
+            const notification = new Notification({ title, body });
+            activeNotifications.add(notification);
+            notification.once("click", onClick);
+            notification.once("close", () => activeNotifications.delete(notification));
+            notification.show();
+        },
+        confirmRelaunch: async () => {
+            const parent = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
+            if (parent) showWindow(parent);
+            const options = {
+                type: "warning" as const,
+                message: "Relaunch Voxland to restore GPU encoding?",
+                detail: "The GPU process crashed earlier, so screenshares may be using CPU encoding. Relaunching will briefly disconnect active calls.",
+                buttons: ["Relaunch Now", "Later"],
+                defaultId: 0,
+                cancelId: 1
+            };
+            const { response } = await (parent
+                ? dialog.showMessageBox(parent, options)
+                : dialog.showMessageBox(options));
+            return response === 0;
+        },
+        relaunch
+    });
+
+    app.on("child-process-gone", (_event, details) => {
+        handleGpuCrash(details);
+    });
 
     app.on("second-instance", (_event, cmdLine, _cwd, data: any) => {
         if (data?.runShortcut) {

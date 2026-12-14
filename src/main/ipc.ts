@@ -17,7 +17,7 @@ import { IpcEvents } from "../shared/IpcEvents";
 import { setBadgeCount } from "./appBadge";
 import { autoStart } from "./autoStart";
 import { enableHardwareAcceleration } from "./main";
-import { mainWin, showStartupError } from "./mainWindow";
+import { isMainWindowSender, mainWin, showStartupError } from "./mainWindow";
 import { Settings, State } from "./settings";
 import { handle, handleSync } from "./utils/ipcWrappers";
 import { PopoutWindows } from "./utils/popout";
@@ -40,7 +40,7 @@ handle(IpcEvents.GET_VESKTOP_RENDERER_CSS, () => readFile(VESKTOP_RENDERER_CSS_P
 
 let startupErrorDialog: Promise<void> | undefined;
 handle(IpcEvents.RENDERER_STARTUP_ERROR, (event, error: string) => {
-    if (event.sender === mainWin?.webContents && event.senderFrame === event.sender.mainFrame) {
+    if (isMainWindowSender(event)) {
         startupErrorDialog ??= showStartupError(error).finally(() => (startupErrorDialog = undefined));
         return startupErrorDialog;
     }

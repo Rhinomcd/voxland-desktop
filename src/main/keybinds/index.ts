@@ -36,7 +36,6 @@ export function initKeybinds() {
         });
 }
 
-handle(IpcEvents.KEYBINDS_GET_STATUS, () => status);
 const shellQuote = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
 
 // The command that reaches this instance, so a second launch with --run-shortcut finds its single instance lock

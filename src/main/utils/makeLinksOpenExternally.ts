@@ -45,7 +45,7 @@ function guardNavigation(win: BrowserWindow, allow: (url: string) => boolean, on
 function guardExternalWindow(win: BrowserWindow) {
     guardNavigation(win, isWebUrl);
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (isWebUrl(url)) {
+        if (isWebUrl(url) || url === "about:blank") {
             return EXTERNAL_WINDOW;
         }
         return { action: "deny" };

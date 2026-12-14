@@ -14,6 +14,7 @@ import { readCaptureTarget } from "./captureTarget";
 import { sendRendererCommand } from "./ipcCommands";
 import { createSourcePicker } from "./pickSource";
 import { handle } from "./utils/ipcWrappers";
+
 export function registerScreenShareHandler() {
     const picker = createSourcePicker(
         { platform: process.platform, env: process.env, osRelease: release() },

@@ -14,7 +14,10 @@ const linux: Host = { platform: "linux", env: {}, osRelease: "6.12.0" };
 const wayland: Host = { ...linux, env: { XDG_SESSION_TYPE: "wayland" } };
 const windows = (build: number): Host => ({ platform: "win32", env: {}, osRelease: `10.0.${build}` });
 
-const discord = { frame: { top: { url: "https://discord.com/channels/@me" } } } as const;
+const discord = {
+    frame: { parent: null, url: "https://discord.com/channels/@me" },
+    securityOrigin: "https://discord.com"
+} as const;
 
 const source = (id: string, name = id): CapturerSource => ({ id, name, thumbnail: { toDataURL: () => `data:${id}` } });
 const sources = [source("screen:0:0", "Screen 1"), source("window:1:0", "Game")];
@@ -47,13 +50,27 @@ describe("pickSource", () => {
         for (const url of [
             "https://example.com/",
             "http://discord.com/",
+            "https://discord.com:8443/",
             "https://discord.com.evil.test/",
             "about:blank"
         ]) {
-            expect(await picker.pickSource({ frame: { top: { url } } })).toBeNull();
+            expect(
+                await picker.pickSource({ frame: { parent: null, url }, securityOrigin: "https://discord.com" })
+            ).toBeNull();
+            expect(
+                await picker.pickSource({
+                    frame: { parent: null, url: "https://discord.com/channels/@me" },
+                    securityOrigin: url
+                })
+            ).toBeNull();
         }
-        expect(await picker.pickSource({ frame: { top: null } })).toBeNull();
-        expect(await picker.pickSource({ frame: null })).toBeNull();
+        expect(
+            await picker.pickSource({
+                frame: { parent: {}, url: "https://discord.com/channels/@me" },
+                securityOrigin: "https://discord.com"
+            })
+        ).toBeNull();
+        expect(await picker.pickSource({ frame: null, securityOrigin: "https://discord.com" })).toBeNull();
         expect(widths).toEqual([]);
     });
 

@@ -7,8 +7,7 @@
 import type { Streams } from "electron";
 import type { StreamPick } from "shared/screenShare";
 import type { CaptureTarget } from "shared/screenShareAudio";
-
-import { isDiscordUrl } from "./utils/isDiscordUrl";
+import { isDiscordUrl } from "shared/utils/isDiscordUrl";
 
 export interface Host {
     platform: NodeJS.Platform;
@@ -41,7 +40,8 @@ export interface PickSourceDeps {
 }
 
 interface DisplayMediaRequest {
-    frame: { top: { url: string } | null } | null;
+    frame: { parent: unknown; url: string } | null;
+    securityOrigin: string;
 }
 
 interface Strategy {
@@ -113,7 +113,10 @@ export function createSourcePicker(host: Host, deps: PickSourceDeps) {
 
     return {
         async pickSource(request: DisplayMediaRequest): Promise<Streams | null> {
-            if (!isDiscordUrl(request.frame?.top?.url)) return null;
+            const { frame, securityOrigin } = request;
+            if (!frame || frame.parent || !isDiscordUrl(frame.url) || !isDiscordUrl(securityOrigin)) {
+                return null;
+            }
 
             const requestedAt = Date.now();
             try {

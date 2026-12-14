@@ -54,9 +54,14 @@ describe("pickSource", () => {
             "https://discord.com.evil.test/",
             "about:blank"
         ]) {
-            expect(await picker.pickSource({ frame: { parent: null, url }, securityOrigin: "https://discord.com" })).toBeNull();
             expect(
-                await picker.pickSource({ frame: { parent: null, url: "https://discord.com/channels/@me" }, securityOrigin: url })
+                await picker.pickSource({ frame: { parent: null, url }, securityOrigin: "https://discord.com" })
+            ).toBeNull();
+            expect(
+                await picker.pickSource({
+                    frame: { parent: null, url: "https://discord.com/channels/@me" },
+                    securityOrigin: url
+                })
             ).toBeNull();
         }
         expect(

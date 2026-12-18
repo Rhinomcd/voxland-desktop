@@ -12,25 +12,36 @@ const actions = {
     leave: "Disconnect from voice"
 };
 
-/** @param {string} title */
-function binding(title, initial = "") {
+const removers = new Map();
+let revision = 0;
+/** @type {(() => void) | undefined} */
+let dismissWarning;
+
+/** @param {keyof typeof actions} action */
+function binding(action, initial = "") {
     return {
         type: /** @type {const} */ ("text"),
-        title,
+        title: actions[action],
         default: initial,
         description: "Use Ctrl or Alt with a letter or digit. Shift is optional. Clear to disable.",
-        onChange: bind
+        async onChange() {
+            removers.get(action)?.();
+            removers.delete(action);
+            dismissWarning?.();
+            dismissWarning = undefined;
+            // Sunbird reports each keystroke, including partial chords like Ctrl+S in Ctrl+Shift+8.
+            const edit = ++revision;
+            await phoenix.sleep(500);
+            if (edit === revision) bind();
+        }
     };
 }
 
 const settings = phoenix.settings.define({
-    toggleMute: binding(actions.toggleMute, "Ctrl+Alt+M"),
-    toggleDeafen: binding(actions.toggleDeafen, "Ctrl+Alt+D"),
-    leave: binding(actions.leave)
+    toggleMute: binding("toggleMute", "Ctrl+Alt+M"),
+    toggleDeafen: binding("toggleDeafen", "Ctrl+Alt+D"),
+    leave: binding("leave")
 });
-
-/** @type {Array<() => void>} */
-const removers = [];
 
 /** @param {string} text */
 function parse(text) {
@@ -60,28 +71,33 @@ function bind() {
     if (!addShortcut || !phoenix.discord?.voice) {
         throw new Error("This Sunbird build lacks desktop voice shortcuts.");
     }
-    for (const remove of removers.splice(0)) remove();
+    for (const remove of removers.values()) remove();
+    removers.clear();
     const bindings = new Map();
+    let warning;
     const keys = /** @type {(keyof typeof actions)[]} */ (Object.keys(actions));
     for (const action of keys) {
         const text = settings[action].trim();
         if (!text) continue;
         const shortcut = parse(text);
         if (!shortcut) {
-            phoenix.ui.toast(`Invalid shortcut for ${actions[action]}.`);
+            warning ??= `Invalid shortcut for ${actions[action]}.`;
             continue;
         }
         const id = JSON.stringify(shortcut);
         if (bindings.has(id)) {
             bindings.set(id, null);
-            phoenix.ui.toast("Duplicate shortcut. Choose a different key for each action.");
+            warning ??= "Duplicate shortcut. Choose a different key for each action.";
         } else {
-            bindings.set(id, { ...shortcut, run: () => run(action) });
+            bindings.set(id, { action, shortcut });
         }
     }
-    for (const shortcut of bindings.values()) {
-        if (shortcut) removers.push(addShortcut(shortcut));
+    for (const binding of bindings.values()) {
+        if (!binding) continue;
+        const { action, shortcut } = binding;
+        removers.set(action, addShortcut({ ...shortcut, run: () => run(action) }));
     }
+    if (warning) dismissWarning = phoenix.ui.notify({ title: warning });
 }
 
 bind();

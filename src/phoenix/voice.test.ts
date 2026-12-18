@@ -11,7 +11,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 const source = readFileSync("phoenix/voxland-voice.js", "utf8");
 
-type Fields = Record<string, { default: string; onChange(): void }>;
+type Fields = Record<string, { default: string; onChange(): Promise<void> }>;
 type Shortcut = { key: string; ctrl: boolean; alt: boolean; shift: boolean; run(): Promise<void> };
 
 function load() {
@@ -26,35 +26,54 @@ function load() {
         }
     };
     const voice = vi.fn();
+    const dismiss = vi.fn();
     const ui = {
         toast: vi.fn(),
+        notify: vi.fn(() => dismiss),
         addShortcut(shortcut: Shortcut) {
             shortcuts.add(shortcut);
             return () => shortcuts.delete(shortcut);
         }
     };
-    runInNewContext(source, { phoenix: { settings, discord: { voice }, ui } });
+    runInNewContext(source, { phoenix: { settings, discord: { voice }, ui, sleep: () => Promise.resolve() } });
     function change(key: string, text: string) {
         values[key] = text;
-        fields[key].onChange();
+        return fields[key].onChange();
     }
-    return { shortcuts, voice, change, toast: ui.toast };
+    return { shortcuts, voice, change, toast: ui.toast, notify: ui.notify, dismiss };
 }
+
+it("only applies the last edit and clears a warning as soon as editing resumes", async () => {
+    const { shortcuts, change, toast, notify, dismiss } = load();
+    const text = "Ctrl+Shift+8";
+    const typing = [...text].map((_, index) => change("leave", text.slice(0, index + 1)));
+    expect(shortcuts.size).toBe(2);
+    await Promise.all(typing);
+    expect([...shortcuts].map(s => s.key)).toEqual(["m", "d", "8"]);
+    expect(toast).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    const invalid = change("leave", "Ctrl+");
+    expect(shortcuts.size).toBe(2);
+    await invalid;
+    expect(notify).toHaveBeenCalledOnce();
+    await change("leave", "");
+    expect(dismiss).toHaveBeenCalledOnce();
+});
 
 it("only binds disconnect on request and releases stale and conflicting bindings", async () => {
     const { shortcuts, change, voice } = load();
     expect(shortcuts.size).toBe(2);
     expect(voice).not.toHaveBeenCalled();
-    change("leave", "Ctrl+Shift+8");
+    await change("leave", "Ctrl+Shift+8");
     const leave = [...shortcuts].find(s => s.key === "8")!;
     expect(leave).toMatchObject({ ctrl: true, shift: true, alt: false });
     await leave.run();
     expect(voice).toHaveBeenCalledWith("leave");
-    change("toggleMute", "alt + CTRL + D");
+    await change("toggleMute", "alt + CTRL + D");
     expect([...shortcuts].map(s => s.key)).toEqual(["8"]);
-    change("leave", "Shift+T");
+    await change("leave", "Shift+T");
     expect(shortcuts.size).toBe(0);
-    change("toggleDeafen", "");
+    await change("toggleDeafen", "");
     expect(shortcuts.size).toBe(1);
     const [mute] = shortcuts;
     expect(mute).toMatchObject({ key: "d", ctrl: true, alt: true, shift: false });

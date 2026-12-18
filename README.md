@@ -92,7 +92,7 @@ Run `vesktop --help` to see all actions.
 
 If you already use Phoenix with Sunbird on a test account, choose **Settings > Sunbird > Plugins > + File** and select `phoenix/voxland-voice.js`. Review the file first. Sunbird requires the broad `discord-write` permission for voice actions. The plugin calls only mute, deafen and disconnect.
 
-With Discord focused, **Ctrl+Alt+M** toggles mute and **Ctrl+Alt+D** toggles deafen. Check your mic indicator before speaking. Disconnect starts unbound. In the plugin's settings, enter a shortcut such as `Ctrl+Shift+8` or clear a field to disable it. Conflicting bindings within the plugin disable each other.
+With Discord focused, **Ctrl+Alt+M** toggles mute and **Ctrl+Alt+D** toggles deafen. Check your mic indicator before speaking. Disconnect starts unbound. In the plugin's settings, enter a shortcut such as `Ctrl+Shift+8` or clear a field to disable it. Edits take effect after half a second without typing. Conflicting bindings within the plugin disable each other.
 
 Disable or remove the plugin to release its keys. This plugin leaves your Voxland channels and global keybinds alone. It does not provide background shortcuts, push to talk or screen sharing.
 

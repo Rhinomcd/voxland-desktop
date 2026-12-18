@@ -10,7 +10,7 @@ Use an isolated test account with Phoenix and Sunbird. In **Settings > Sunbird >
 
 ## Driving it with Vite+
 
-Run `vp test src/phoenix` for synthetic key presses, binding changes and a rejected voice action. For a live check, use a test call with a silent input and no other participants. Focus Discord. Press Ctrl+Alt+M twice and verify the mic indicator changes and returns. Repeat with Ctrl+Alt+D for deafen. Set disconnect to Ctrl+Shift+8, press it and verify the call ends.
+Run `vp test src/phoenix` for synthetic key presses, binding changes and a rejected voice action. For a live check, use a test call with a silent input and no other participants. Focus Discord. Press Ctrl+Alt+M twice and verify the mic indicator changes and returns. Repeat with Ctrl+Alt+D for deafen. Type Ctrl+Shift+8 for disconnect. Verify no warnings pile up, pause for half a second, then press it and verify the call ends.
 
 ## Gotchas
 

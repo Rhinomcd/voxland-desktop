@@ -86,6 +86,16 @@ echo "run-shortcut pushToTalk:down" | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/vesk
 
 Run `vesktop --help` to see all actions.
 
+## Discord Phoenix on Linux
+
+[Voxland Voice](phoenix/voxland-voice.js) brings three voice shortcuts to the native Phoenix client on x86-64 Linux. It runs in [Sunbird](https://github.com/sunbird-tools/sunbird), an unofficial plugin runtime. Client mods violate Discord's terms and can risk your account.
+
+If you already use Phoenix with Sunbird on a test account, choose **Settings > Sunbird > Plugins > + File** and select `phoenix/voxland-voice.js`. Review the file first. Sunbird requires the broad `discord-write` permission for voice actions. The plugin calls only mute, deafen and disconnect.
+
+With Discord focused, **Ctrl+Alt+M** toggles mute and **Ctrl+Alt+D** toggles deafen. Check your mic indicator before speaking. Disconnect starts unbound. In the plugin's settings, enter a shortcut such as `Ctrl+Shift+8` or clear a field to disable it. Conflicting bindings within the plugin disable each other.
+
+Disable or remove the plugin to release its keys. This plugin leaves your Voxland channels and global keybinds alone. It does not provide background shortcuts, push to talk or screen sharing.
+
 ## Installing
 
 There are no packaged releases yet. Build from source.

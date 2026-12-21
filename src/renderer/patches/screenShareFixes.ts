@@ -5,18 +5,20 @@
  */
 
 import { Logger } from "@vencord/types/utils";
-import { FluxDispatcher } from "@vencord/types/webpack/common";
+import { FluxDispatcher, showToast } from "@vencord/types/webpack/common";
 import { listCaptureDevices, openCaptureDevice } from "renderer/captureDevices";
 import { openScreenSharePicker, openShareSourcePicker } from "renderer/components/ScreenSharePicker";
 import { screenShareSession } from "renderer/ipcCommands";
-import { State } from "renderer/settings";
+import { Settings, State } from "renderer/settings";
 import { isLinux } from "renderer/utils";
+import { startScreenShareEncoderWatch } from "renderer/utils/screenShareEncoderWatch";
 
 import { addPatch } from "./shared";
 
 const logger = new Logger("VesktopStreamFixes");
 
 const PRESET_CUSTOM = 3;
+const watchedTracks = new WeakSet<MediaStreamTrack>();
 
 // resolution 0 means source resolution
 function getStreamQuality() {
@@ -58,6 +60,33 @@ function applyStreamQuality(conn: any, track: MediaStreamTrack) {
     }
 
     logger.info("Applied stream quality", { width, height, frameRate, bitrateMax, track: settings });
+
+    if (
+        isLinux &&
+        Settings.store.hardwareVideoEncoding &&
+        VesktopNative.app.getEnableHardwareAcceleration() &&
+        !watchedTracks.has(track)
+    ) {
+        watchedTracks.add(track);
+        startScreenShareEncoderWatch(track, {
+            getPeerConnection: () => conn?.peerConnection ?? conn?.pc ?? conn?.peerconnection,
+            onFinding: finding => {
+                if (finding.kind === "cpu-fallback") {
+                    logger.warn("Screenshare fell back to CPU encoding", finding);
+                    showToast({
+                        text: `Screenshare fell back to CPU encoding (${finding.encoder}). Relaunch Voxland between calls to restore GPU encoding.`,
+                        variant: "critical"
+                    });
+                } else {
+                    logger.warn("Screenshare encoder bitrate stalled", finding);
+                    showToast({
+                        text: `Screenshare bitrate is stuck low (~${finding.bitrateKbps} kbps at ${finding.width}x${finding.height}) — GPU encoder may not be reconfiguring.`,
+                        variant: "critical"
+                    });
+                }
+            }
+        });
+    }
 }
 
 addPatch({

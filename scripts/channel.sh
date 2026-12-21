@@ -125,6 +125,10 @@ install_channel() {
         mv "$bin.tmp" "$bin"
     fi
     echo "installed $name: $stamp"
+
+    if command -v voxland-nvenc-check >/dev/null 2>&1 && [[ -x $root/voxland-desktop/node_modules/.bin/electron ]]; then
+        voxland-nvenc-check --notify --electron "$root/voxland-desktop/node_modules/.bin/electron" || true
+    fi
 }
 
 install_timer() {

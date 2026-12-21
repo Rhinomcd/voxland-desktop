@@ -24,6 +24,7 @@ import { registerMediaPermissionsHandler } from "./mediaPermissions";
 import { registerScreenShareHandler } from "./screenShare";
 import { Settings, State } from "./settings";
 import { createGpuCrashHandler } from "./utils/gpuCrashHandler";
+import { createGpuFeatureGuard } from "./utils/gpuFeatureGuard";
 import { relaunch } from "./utils/relaunch";
 import { setAsDefaultProtocolClient } from "./utils/setAsDefaultProtocolClient";
 import { showWindow } from "./utils/showWindow";
@@ -128,8 +129,30 @@ function init() {
         relaunch
     });
 
+    const handleGpuFeatureUpdate = createGpuFeatureGuard({
+        isHardwareEncodingActive: () => enableHardwareAcceleration && Boolean(Settings.store.hardwareVideoEncoding),
+        isDecodeLeakGuardActive: () =>
+            isLinux &&
+            enableHardwareAcceleration &&
+            Boolean(Settings.store.hardwareVideoEncoding) &&
+            !Settings.store.hardwareVideoAcceleration,
+        log: message => console.warn(message),
+        notify: ({ title, body }) => {
+            if (!app.isReady() || !Notification.isSupported()) return;
+            const notification = new Notification({ title, body });
+            activeNotifications.add(notification);
+            notification.once("close", () => activeNotifications.delete(notification));
+            notification.show();
+        }
+    });
+
     app.on("child-process-gone", (_event, details) => {
         handleGpuCrash(details);
+    });
+
+    app.on("gpu-info-update", () => {
+        if (!app.isReady()) return;
+        handleGpuFeatureUpdate(app.getGPUFeatureStatus());
     });
 
     app.on("second-instance", (_event, cmdLine, _cwd, data: any) => {
@@ -155,6 +178,7 @@ function init() {
         registerMediaPermissionsHandler();
         initKeybinds();
         initSocket();
+        void app.getGPUInfo("basic").catch(() => {});
 
         bootstrap();
 

@@ -146,8 +146,10 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
         }, delay);
     };
 
+    const isEnded = () => stopped || track.readyState === "ended";
+
     const poll = async () => {
-        if (stopped || track.readyState === "ended") {
+        if (isEnded()) {
             cleanup();
             return;
         }
@@ -157,7 +159,7 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
             const pc = deps.getPeerConnection();
             if (pc && pc.connectionState !== "closed") {
                 const stats = await pc.getStats();
-                if (stopped || track.readyState === "ended") {
+                if (isEnded()) {
                     cleanup();
                     return;
                 }

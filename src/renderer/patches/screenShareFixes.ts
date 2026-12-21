@@ -61,7 +61,12 @@ function applyStreamQuality(conn: any, track: MediaStreamTrack) {
 
     logger.info("Applied stream quality", { width, height, frameRate, bitrateMax, track: settings });
 
-    if (isLinux && Settings.store.hardwareVideoEncoding && !watchedTracks.has(track)) {
+    if (
+        isLinux &&
+        Settings.store.hardwareVideoEncoding &&
+        VesktopNative.app.getEnableHardwareAcceleration() &&
+        !watchedTracks.has(track)
+    ) {
         watchedTracks.add(track);
         startScreenShareEncoderWatch(track, {
             getPeerConnection: () => conn?.peerConnection ?? conn?.pc ?? conn?.peerconnection,

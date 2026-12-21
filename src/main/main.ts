@@ -130,12 +130,9 @@ function init() {
     });
 
     const handleGpuFeatureUpdate = createGpuFeatureGuard({
-        isHardwareEncodingActive: () => enableHardwareAcceleration && Boolean(Settings.store.hardwareVideoEncoding),
+        isHardwareEncodingActive: () => enableHardwareAcceleration && Boolean(hardwareVideoEncoding),
         isDecodeLeakGuardActive: () =>
-            isLinux &&
-            enableHardwareAcceleration &&
-            Boolean(Settings.store.hardwareVideoEncoding) &&
-            !Settings.store.hardwareVideoAcceleration,
+            isLinux && enableHardwareAcceleration && Boolean(hardwareVideoEncoding) && !hardwareVideoAcceleration,
         log: message => console.warn(message),
         notify: ({ title, body }) => {
             if (!app.isReady() || !Notification.isSupported()) return;

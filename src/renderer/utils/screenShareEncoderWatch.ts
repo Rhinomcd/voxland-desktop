@@ -157,6 +157,10 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
             const pc = deps.getPeerConnection();
             if (pc && pc.connectionState !== "closed") {
                 const stats = await pc.getStats();
+                if (stopped || track.readyState === "ended") {
+                    cleanup();
+                    return;
+                }
                 const curr = extractOutboundVideoSample(stats);
                 if (curr && curr.framesEncoded > 0) {
                     if (prev) {

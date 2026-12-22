@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { evaluateOutboundVideoSample, type OutboundVideoSample } from "./screenShareEncoderWatch";
+import {
+    evaluateOutboundVideoSample,
+    type OutboundVideoSample,
+    startScreenShareEncoderWatch,
+    type WatchEncoderDeps
+} from "./screenShareEncoderWatch";
 
 function sample(overrides: Partial<OutboundVideoSample> = {}): OutboundVideoSample {
     return {
@@ -88,5 +93,53 @@ describe("evaluateOutboundVideoSample", () => {
         const curr = sample({ timestamp: 4000, framesEncoded: 5, bytesSent: 10_000 });
 
         expect(evaluateOutboundVideoSample(prev, curr)).toBeNull();
+    });
+});
+
+describe("startScreenShareEncoderWatch", () => {
+    afterEach(() => vi.useRealTimers());
+
+    function watch(encoderAt: (ms: number) => string, bytesPerFrame = 20_000) {
+        vi.useFakeTimers({ now: 0 });
+        const track = Object.assign(new EventTarget(), { readyState: "live" }) as unknown as MediaStreamTrack;
+        const onFinding = vi.fn<WatchEncoderDeps["onFinding"]>();
+        const getStats = async () => {
+            const now = Date.now();
+            const framesEncoded = Math.round(now * 0.03);
+            const encoderImplementation = encoderAt(now);
+            const report = {
+                type: "outbound-rtp",
+                kind: "video",
+                ...sample({
+                    timestamp: now,
+                    framesEncoded,
+                    bytesSent: framesEncoded * bytesPerFrame,
+                    encoderImplementation,
+                    powerEfficientEncoder: encoderImplementation !== "OpenH264"
+                })
+            };
+            return new Map([["video", report]]);
+        };
+        const pc = { connectionState: "connected", getStats } as unknown as RTCPeerConnection;
+        const stop = startScreenShareEncoderWatch(track, { getPeerConnection: () => pc, onFinding });
+        return { onFinding, stop };
+    }
+
+    it("reports a fallback that happens long after a healthy start", async () => {
+        const { onFinding } = watch(ms => (ms < 600_000 ? "VaapiVideoEncodeAccelerator" : "OpenH264"));
+
+        await vi.advanceTimersByTimeAsync(590_000);
+        expect(onFinding).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(onFinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "cpu-fallback" }));
+    });
+
+    it("stops when asked", async () => {
+        const { onFinding, stop } = watch(() => "OpenH264");
+        stop();
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onFinding).not.toHaveBeenCalled();
     });
 });

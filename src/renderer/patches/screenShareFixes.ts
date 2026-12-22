@@ -11,6 +11,7 @@ import { openScreenSharePicker, openShareSourcePicker } from "renderer/component
 import { screenShareSession } from "renderer/ipcCommands";
 import { Settings, State } from "renderer/settings";
 import { isLinux } from "renderer/utils";
+import { type EncodeSize, getMaxCaptureSize, scaleEncodeToSinkWants } from "renderer/utils/encodeSize";
 import { startScreenShareEncoderWatch } from "renderer/utils/screenShareEncoderWatch";
 
 import { addPatch } from "./shared";
@@ -27,12 +28,8 @@ function getStreamQuality() {
 }
 
 function getTrackConstraints(resolution: number, frameRate: number): MediaTrackConstraints {
-    const constraints: MediaTrackConstraints = { frameRate: { ideal: frameRate, max: frameRate } };
-    if (resolution) {
-        constraints.width = { max: Math.round((resolution * 16) / 9) };
-        constraints.height = { max: resolution };
-    }
-    return constraints;
+    const { width, height } = getMaxCaptureSize(resolution);
+    return { frameRate: { ideal: frameRate, max: frameRate }, width: { max: width }, height: { max: height } };
 }
 
 // Roughly matches Discord's native 9Mbps for 1080p60, scaled by pixel rate
@@ -144,32 +141,12 @@ addPatch({
         }
     },
 
-    scaleEncodeToSinkWants(encode: { width: number; height: number; framerate: number }, sinkPixelCount: number) {
+    scaleEncodeToSinkWants(encode: EncodeSize, sinkPixelCount: number) {
         try {
-            const scale = Math.sqrt(sinkPixelCount / (encode.width * encode.height));
-            if (!(scale > 0 && scale < 1)) {
-                return encode;
-            }
-
-            const shortEdge = Math.min(encode.width, encode.height);
-            const scaledShortEdge = Math.max(2, Math.floor((shortEdge * scale) / 2) * 2);
-            const longEdge = Math.max(encode.width, encode.height);
-            const idealLongEdge = (scaledShortEdge * longEdge) / shortEdge;
-
-            // Discord sends only the pixel count. WebRTC fits that area back to the capture
-            // aspect ratio, so check which even dimension survives that second rounding.
-            const lowerEven = Math.floor(idealLongEdge / 2) * 2;
-            const projectedLongEdge = Math.round(Math.sqrt(idealLongEdge * lowerEven));
-            const scaledLongEdge = projectedLongEdge === lowerEven ? lowerEven : lowerEven + 2;
-            const landscape = encode.width >= encode.height;
-
-            return {
-                ...encode,
-                width: landscape ? scaledLongEdge : scaledShortEdge,
-                height: landscape ? scaledShortEdge : scaledLongEdge
-            };
+            return scaleEncodeToSinkWants(encode, sinkPixelCount);
         } catch (e) {
             logger.error("Failed to scale encode to sink wants", e);
+            return encode;
         }
     },
 

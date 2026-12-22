@@ -116,16 +116,19 @@ export interface WatchEncoderDeps {
     onFinding: (finding: EncoderWatchFinding) => void;
     sampleDelayMs?: number;
     intervalMs?: number;
+    healthyIntervalMs?: number;
     maxAttempts?: number;
 }
 
 export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: WatchEncoderDeps): () => void {
     const sampleDelayMs = deps.sampleDelayMs ?? 6000;
     const intervalMs = deps.intervalMs ?? 3000;
+    const healthyIntervalMs = deps.healthyIntervalMs ?? 30_000;
     const maxAttempts = deps.maxAttempts ?? 6;
 
     let stopped = false;
     let attempts = 0;
+    let healthy = false;
     let prev: OutboundVideoSample | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -167,15 +170,14 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
                 if (curr && curr.framesEncoded > 0) {
                     if (prev) {
                         const finding = evaluateOutboundVideoSample(prev, curr);
-                        if (finding) {
+                        const isStillPicture = healthy && finding?.kind === "bitrate-stall";
+                        if (finding && !isStillPicture) {
                             deps.onFinding(finding);
                             cleanup();
                             return;
                         }
                         if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) {
-                            // Verified healthy steady-state hardware encoding
-                            cleanup();
-                            return;
+                            healthy = true;
                         }
                     }
                     prev = curr;
@@ -185,12 +187,12 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
             // Ignore transient stats errors while negotiating
         }
 
-        if (attempts >= maxAttempts) {
+        if (!healthy && attempts >= maxAttempts) {
             cleanup();
             return;
         }
 
-        scheduleNext(intervalMs);
+        scheduleNext(healthy ? healthyIntervalMs : intervalMs);
     };
 
     track.addEventListener("ended", cleanup, { once: true });

@@ -37,6 +37,12 @@ function getMaxBitrate(width: number, height: number, frameRate: number) {
     return Math.round(Math.min(Math.max(width * height * frameRate * 0.08, 3.5e6), 20e6));
 }
 
+function usesHardwareEncoding() {
+    return (
+        isLinux && !!Settings.store.hardwareVideoEncoding && VesktopNative.app.getEnableHardwareAcceleration() === true
+    );
+}
+
 // conn is the web MediaEngine's connection
 function applyStreamQuality(conn: any, track: MediaStreamTrack) {
     const { resolution, frameRate } = getStreamQuality();
@@ -58,12 +64,7 @@ function applyStreamQuality(conn: any, track: MediaStreamTrack) {
 
     logger.info("Applied stream quality", { width, height, frameRate, bitrateMax, track: settings });
 
-    if (
-        isLinux &&
-        Settings.store.hardwareVideoEncoding &&
-        VesktopNative.app.getEnableHardwareAcceleration() &&
-        !watchedTracks.has(track)
-    ) {
+    if (usesHardwareEncoding() && !watchedTracks.has(track)) {
         watchedTracks.add(track);
         startScreenShareEncoderWatch(track, {
             getPeerConnection: () => conn?.peerConnection ?? conn?.pc ?? conn?.peerconnection,
@@ -101,6 +102,12 @@ addPatch({
                     // Changing quality of an ongoing stream, e.g. via the Stream Settings context menu
                     match: /((\i)=this\.desktopInputPool\.get\((\i)\.desktopDescription\.id\);if\(null==\2\))return;/,
                     replace: "$1return $self.updateOngoingStream(this,$3);"
+                },
+                {
+                    // Discord can let WebRTC shrink a stream by fixed fractions. Chromium's hardware H.264 encoder
+                    // rejects odd sizes, so a 2832x1386 window halved to 1416x693 moves to the CPU
+                    match: /getWebStreamingDegradation\(\)\{/,
+                    replace: '$&if($self.usesHardwareEncoding())return"maintain-resolution";'
                 }
             ]
         },
@@ -132,6 +139,8 @@ addPatch({
             }
         }
     ],
+
+    usesHardwareEncoding,
 
     applyStreamQuality(conn: any, track: MediaStreamTrack) {
         try {

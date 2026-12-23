@@ -116,19 +116,19 @@ export interface WatchEncoderDeps {
     onFinding: (finding: EncoderWatchFinding) => void;
     sampleDelayMs?: number;
     intervalMs?: number;
-    healthyIntervalMs?: number;
-    maxAttempts?: number;
+    steadyIntervalMs?: number;
+    startupAttempts?: number;
 }
 
 export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: WatchEncoderDeps): () => void {
     const sampleDelayMs = deps.sampleDelayMs ?? 6000;
     const intervalMs = deps.intervalMs ?? 3000;
-    const healthyIntervalMs = deps.healthyIntervalMs ?? 30_000;
-    const maxAttempts = deps.maxAttempts ?? 6;
+    const steadyIntervalMs = deps.steadyIntervalMs ?? 30_000;
+    const startupAttempts = deps.startupAttempts ?? 6;
 
     let stopped = false;
     let attempts = 0;
-    let healthy = false;
+    let startingUp = true;
     let prev: OutboundVideoSample | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -170,15 +170,14 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
                 if (curr && curr.framesEncoded > 0) {
                     if (prev) {
                         const finding = evaluateOutboundVideoSample(prev, curr);
-                        const isStillPicture = healthy && finding?.kind === "bitrate-stall";
-                        if (finding && !isStillPicture) {
+                        if (finding?.kind === "cpu-fallback") {
                             deps.onFinding(finding);
                             cleanup();
                             return;
                         }
-                        if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) {
-                            healthy = true;
-                        }
+                        // A still picture also sends little data, so a low bitrate only counts at the start
+                        if (finding && startingUp) deps.onFinding(finding);
+                        if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) startingUp = false;
                     }
                     prev = curr;
                 }
@@ -187,12 +186,8 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
             // Ignore transient stats errors while negotiating
         }
 
-        if (!healthy && attempts >= maxAttempts) {
-            cleanup();
-            return;
-        }
-
-        scheduleNext(healthy ? healthyIntervalMs : intervalMs);
+        if (attempts >= startupAttempts) startingUp = false;
+        scheduleNext(startingUp ? intervalMs : steadyIntervalMs);
     };
 
     track.addEventListener("ended", cleanup, { once: true });

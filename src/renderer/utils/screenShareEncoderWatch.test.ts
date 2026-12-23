@@ -99,13 +99,13 @@ describe("evaluateOutboundVideoSample", () => {
 describe("startScreenShareEncoderWatch", () => {
     afterEach(() => vi.useRealTimers());
 
-    function watch(encoderAt: (ms: number) => string, bytesPerFrame = 20_000) {
+    function watch(encoderAt: (ms: number) => string, framesAt = (ms: number) => Math.round(ms * 0.03)) {
         vi.useFakeTimers({ now: 0 });
         const track = Object.assign(new EventTarget(), { readyState: "live" }) as unknown as MediaStreamTrack;
         const onFinding = vi.fn<WatchEncoderDeps["onFinding"]>();
         const getStats = async () => {
             const now = Date.now();
-            const framesEncoded = Math.round(now * 0.03);
+            const framesEncoded = framesAt(now);
             const encoderImplementation = encoderAt(now);
             const report = {
                 type: "outbound-rtp",
@@ -113,7 +113,7 @@ describe("startScreenShareEncoderWatch", () => {
                 ...sample({
                     timestamp: now,
                     framesEncoded,
-                    bytesSent: framesEncoded * bytesPerFrame,
+                    bytesSent: framesEncoded * 20_000,
                     encoderImplementation,
                     powerEfficientEncoder: encoderImplementation !== "OpenH264"
                 })
@@ -132,6 +132,16 @@ describe("startScreenShareEncoderWatch", () => {
         expect(onFinding).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(600_000);
+        expect(onFinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "cpu-fallback" }));
+    });
+
+    it("keeps watching a share that starts with a still picture", async () => {
+        const { onFinding } = watch(
+            ms => (ms < 600_000 ? "VaapiVideoEncodeAccelerator" : "OpenH264"),
+            ms => Math.round(ms < 60_000 ? ms * 0.001 : ms * 0.03)
+        );
+
+        await vi.advanceTimersByTimeAsync(700_000);
         expect(onFinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "cpu-fallback" }));
     });
 

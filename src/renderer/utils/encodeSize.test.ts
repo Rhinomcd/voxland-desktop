@@ -6,36 +6,55 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { getMaxCaptureSize, scaleEncodeToSinkWants } from "./encodeSize";
+import { getMaxCaptureSize, scaleToPixelCount, toHardwareScale } from "./encodeSize";
 
-const size = (width: number, height: number) => ({ width, height, framerate: 30 });
+function encodedSize(width: number, height: number, scale: number) {
+    const even = (side: number) => Math.floor(side / 2) * 2;
+    return { width: Math.round(even(width) / scale), height: Math.round(even(height) / scale) };
+}
 
-describe("scaleEncodeToSinkWants", () => {
+describe("toHardwareScale", () => {
+    it.each([
+        [2541, 1386],
+        [2832, 1386],
+        [1919, 1079],
+        [1047, 1080],
+        [1003, 777],
+        [4096, 1152],
+        [701, 1399]
+    ])("gives a size the hardware encoder accepts for %ix%i", (width, height) => {
+        for (let scale = 1; scale < 12; scale += 0.0137) {
+            const encoded = encodedSize(width, height, toHardwareScale({ width, height }, scale));
+
+            expect(encoded.width % 2).toBe(0);
+            expect(encoded.height % 2).toBe(0);
+            expect(encoded.height).toBeGreaterThanOrEqual(360);
+        }
+    });
+
+    it("stays close to the wanted scale", () => {
+        expect(encodedSize(1920, 1080, toHardwareScale({ width: 1920, height: 1080 }, 1.5))).toEqual({
+            width: 1280,
+            height: 720
+        });
+    });
+
+    it("leaves full size and short sources unscaled", () => {
+        expect(toHardwareScale({ width: 2541, height: 1386 }, 1)).toBe(1);
+        expect(toHardwareScale({ width: 1280, height: 360 }, 2)).toBe(1);
+    });
+});
+
+describe("scaleToPixelCount", () => {
     it("scales down to what viewers want", () => {
-        expect(scaleEncodeToSinkWants(size(1920, 1080), 1280 * 720)).toEqual(size(1280, 720));
+        const { width, height } = scaleToPixelCount({ width: 1920, height: 1080 }, 1280 * 720);
+
+        expect(width).toBeCloseTo(1280);
+        expect(height).toBeCloseTo(720);
     });
 
     it("keeps the size when viewers want at least as much", () => {
-        expect(scaleEncodeToSinkWants(size(1280, 720), 1920 * 1080)).toEqual(size(1280, 720));
-    });
-
-    it.each([
-        ["16:9", size(1920, 1080)],
-        ["ultrawide", size(4096, 1152)],
-        ["ultrawide at the limit", size(1280, 360)],
-        ["odd window", size(1746, 1386)],
-        ["portrait window", size(700, 1400)]
-    ])("never leaves the hardware encoder's range for a tiny %s viewer", (_name, encode) => {
-        const scaled = scaleEncodeToSinkWants(encode, 160 * 90);
-
-        expect(scaled.height).toBeGreaterThanOrEqual(360);
-        expect(scaled.width % 2).toBe(0);
-        expect(scaled.height % 2).toBe(0);
-        expect(scaled.width / scaled.height).toBeCloseTo(encode.width / encode.height, 1);
-    });
-
-    it("does not enlarge a share that is already below the limit", () => {
-        expect(scaleEncodeToSinkWants(size(600, 200), 160 * 90)).toEqual(size(600, 200));
+        expect(scaleToPixelCount({ width: 1280, height: 720 }, 1920 * 1080)).toEqual({ width: 1280, height: 720 });
     });
 });
 

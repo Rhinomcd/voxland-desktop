@@ -11,7 +11,7 @@ import { openScreenSharePicker, openShareSourcePicker } from "renderer/component
 import { screenShareSession } from "renderer/ipcCommands";
 import { Settings, State } from "renderer/settings";
 import { isLinux } from "renderer/utils";
-import { type EncodeSize, getMaxCaptureSize, scaleEncodeToSinkWants } from "renderer/utils/encodeSize";
+import { getMaxCaptureSize, scaleToPixelCount, toHardwareScale } from "renderer/utils/encodeSize";
 import { startScreenShareEncoderWatch } from "renderer/utils/screenShareEncoderWatch";
 
 import { addPatch } from "./shared";
@@ -19,7 +19,11 @@ import { addPatch } from "./shared";
 const logger = new Logger("VesktopStreamFixes");
 
 const PRESET_CUSTOM = 3;
-const watchedTracks = new WeakSet<MediaStreamTrack>();
+// From Discord's web MediaEngine
+const VIDEO_RESOLUTION_SCALE = 1;
+// The connection each shared track is sent on. Discord can move a track to a new one mid-share
+const trackConnections = new WeakMap<MediaStreamTrack, any>();
+const trackSizes = new WeakMap<MediaStreamTrack, string>();
 
 // resolution 0 means source resolution
 function getStreamQuality() {
@@ -37,10 +41,11 @@ function getMaxBitrate(width: number, height: number, frameRate: number) {
     return Math.round(Math.min(Math.max(width * height * frameRate * 0.08, 3.5e6), 20e6));
 }
 
+// Chromium reads both settings at launch
+let hardwareEncoding: boolean | undefined;
 function usesHardwareEncoding() {
-    return (
-        isLinux && !!Settings.store.hardwareVideoEncoding && VesktopNative.app.getEnableHardwareAcceleration() === true
-    );
+    return (hardwareEncoding ??=
+        isLinux && !!Settings.store.hardwareVideoEncoding && VesktopNative.app.getEnableHardwareAcceleration());
 }
 
 // conn is the web MediaEngine's connection
@@ -64,10 +69,11 @@ function applyStreamQuality(conn: any, track: MediaStreamTrack) {
 
     logger.info("Applied stream quality", { width, height, frameRate, bitrateMax, track: settings });
 
-    if (usesHardwareEncoding() && !watchedTracks.has(track)) {
-        watchedTracks.add(track);
+    const isWatched = trackConnections.has(track);
+    trackConnections.set(track, conn);
+    if (usesHardwareEncoding() && !isWatched) {
         startScreenShareEncoderWatch(track, {
-            getPeerConnection: () => conn?.peerConnection ?? conn?.pc ?? conn?.peerconnection,
+            getPeerConnection: () => trackConnections.get(track)?.pc,
             onFinding: finding => {
                 if (finding.kind === "cpu-fallback") {
                     logger.warn("Screenshare fell back to CPU encoding", finding);
@@ -104,10 +110,14 @@ addPatch({
                     replace: "$1return $self.updateOngoingStream(this,$3);"
                 },
                 {
-                    // Discord can let WebRTC shrink a stream by fixed fractions. Chromium's hardware H.264 encoder
-                    // rejects odd sizes, so a 2832x1386 window halved to 1416x693 moves to the CPU
+                    // Discord can let WebRTC shrink a stream by fixed fractions, which often leaves an odd side.
+                    // Runs every second while sharing
                     match: /getWebStreamingDegradation\(\)\{/,
-                    replace: '$&if($self.usesHardwareEncoding())return"maintain-resolution";'
+                    replace: '$&if($self.keepHardwareEncoding(this))return"maintain-resolution";'
+                },
+                {
+                    match: /(getVideoScale\(\i\)\{return )([^{}]+)\}/,
+                    replace: "$1$self.getHardwareScale(this.streamVideoTrack,$2)}"
                 }
             ]
         },
@@ -118,7 +128,7 @@ addPatch({
                 // When viewers want a smaller resolution, Discord lowers the bitrate but keeps encoding at the full
                 // resolution. Lower the encode resolution too, like the native client does
                 match: /(getGoliveQuality\(\i,(\i)\)\{.+?return new \i\(\{encode:)this\.goliveMaxQuality\.encode/,
-                replace: "$1$self.scaleEncodeToSinkWants(this.goliveMaxQuality.encode,$2)"
+                replace: "$1$self.scaleToPixelCount(this.goliveMaxQuality.encode,$2)"
             }
         },
         {
@@ -140,8 +150,6 @@ addPatch({
         }
     ],
 
-    usesHardwareEncoding,
-
     applyStreamQuality(conn: any, track: MediaStreamTrack) {
         try {
             applyStreamQuality(conn, track);
@@ -150,13 +158,30 @@ addPatch({
         }
     },
 
-    scaleEncodeToSinkWants(encode: EncodeSize, sinkPixelCount: number) {
-        try {
-            return scaleEncodeToSinkWants(encode, sinkPixelCount);
-        } catch (e) {
-            logger.error("Failed to scale encode to sink wants", e);
-            return encode;
+    scaleToPixelCount,
+
+    getHardwareScale(track: MediaStreamTrack | null, scale: number | undefined) {
+        if (!track || !scale || !usesHardwareEncoding()) return scale;
+        const { width, height } = track.getSettings();
+        return width && height ? toHardwareScale({ width, height }, scale) : scale;
+    },
+
+    keepHardwareEncoding(conn: any) {
+        if (!usesHardwareEncoding()) return false;
+
+        const track: MediaStreamTrack | null = conn.streamVideoTrack;
+        if (track) {
+            const { width, height } = track.getSettings();
+            const size = `${width}x${height}`;
+            if (trackSizes.get(track) !== size) {
+                trackSizes.set(track, size);
+                // The shared window was resized, so the scale may no longer give an even size
+                conn.setVideoEncoderParameters([
+                    { parameter: VIDEO_RESOLUTION_SCALE, value: conn.requestedVideoScale }
+                ]);
+            }
         }
+        return true;
     },
 
     async updateOngoingStream(engine: any, { quality }: { quality?: { resolution: number; frameRate: number } }) {

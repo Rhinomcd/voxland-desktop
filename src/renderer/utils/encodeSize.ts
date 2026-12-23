@@ -4,45 +4,47 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Chromium hands H.264 frames under 360 lines to the CPU encoder. WebRTC rounds the
-// size we ask for down a few lines, so stay above that.
-export const MIN_HARDWARE_HEIGHT = 368;
+// Chromium sends H.264 frames under 360 lines, or with an odd side, to the CPU encoder
+const MIN_HARDWARE_HEIGHT = 360;
 // H.264 hardware encoders reject anything larger
-export const MAX_HARDWARE_EDGE = 4096;
+const MAX_HARDWARE_EDGE = 4096;
 
-export interface EncodeSize {
+export interface Size {
     width: number;
     height: number;
-    framerate: number;
 }
 
-export function getMaxCaptureSize(resolution: number) {
+export function getMaxCaptureSize(resolution: number): Size {
     if (!resolution) return { width: MAX_HARDWARE_EDGE, height: MAX_HARDWARE_EDGE };
     return { width: Math.min(Math.round((resolution * 16) / 9), MAX_HARDWARE_EDGE), height: resolution };
 }
 
-export function scaleEncodeToSinkWants(encode: EncodeSize, sinkPixelCount: number): EncodeSize {
-    const wantedScale = Math.sqrt(sinkPixelCount / (encode.width * encode.height));
-    if (!(wantedScale > 0 && wantedScale < 1)) return encode;
+export function scaleToPixelCount<T extends Size>(size: T, pixelCount: number): T {
+    const scale = Math.sqrt(pixelCount / (size.width * size.height));
+    if (!(scale > 0 && scale < 1)) return size;
+    return { ...size, width: size.width * scale, height: size.height * scale };
+}
 
-    const scale = Math.max(wantedScale, Math.min(1, MIN_HARDWARE_HEIGHT / encode.height));
-    if (scale === 1) return encode;
+/**
+ * Returns the scaleResolutionDownBy closest to `scale` that a hardware encoder accepts for this source.
+ * WebRTC trims the source to even sides, divides both by the scale and rounds to the nearest pixel.
+ */
+export function toHardwareScale(source: Size, scale: number): number {
+    const width = Math.floor(source.width / 2) * 2;
+    const height = Math.floor(source.height / 2) * 2;
+    if (!(scale > 1) || height <= MIN_HARDWARE_HEIGHT) return 1;
 
-    const landscape = encode.width >= encode.height;
-    const shortEdge = Math.min(encode.width, encode.height);
-    const scaledShortEdge = Math.max(2, Math.floor((shortEdge * scale) / 2) * 2);
-    const longEdge = Math.max(encode.width, encode.height);
-    const idealLongEdge = (scaledShortEdge * longEdge) / shortEdge;
+    const wanted = Math.max(height / scale, MIN_HARDWARE_HEIGHT);
+    const nearest = Math.round(wanted / 2) * 2;
+    for (let distance = 0; distance < height; distance += 2) {
+        for (const scaledHeight of [nearest + distance, nearest - distance]) {
+            if (scaledHeight >= height || scaledHeight < MIN_HARDWARE_HEIGHT) continue;
 
-    // Discord sends only the pixel count. WebRTC fits that area back to the capture
-    // aspect ratio, so check which even dimension survives that second rounding.
-    const lowerEven = Math.floor(idealLongEdge / 2) * 2;
-    const projectedLongEdge = Math.round(Math.sqrt(idealLongEdge * lowerEven));
-    const scaledLongEdge = projectedLongEdge === lowerEven ? lowerEven : lowerEven + 2;
-
-    return {
-        ...encode,
-        width: landscape ? scaledLongEdge : scaledShortEdge,
-        height: landscape ? scaledShortEdge : scaledLongEdge
-    };
+            const scaledWidth = Math.round((width * scaledHeight) / height / 2) * 2;
+            const lowest = Math.max(height / (scaledHeight + 0.5), width / (scaledWidth + 0.5));
+            const highest = Math.min(height / (scaledHeight - 0.5), width / (scaledWidth - 0.5));
+            if (highest - lowest > 1e-6) return (lowest + highest) / 2;
+        }
+    }
+    return 1;
 }

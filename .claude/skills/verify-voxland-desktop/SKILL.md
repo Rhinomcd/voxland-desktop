@@ -1,6 +1,6 @@
 ---
 name: verify-voxland-desktop
-description: Use when proving a voxland-desktop (Vesktop fork) change in the real Electron app on a Linux desktop: launch a dev build with an isolated, logged-in profile, drive the Discord page over CDP, and capture screenshots plus PipeWire state. Covers the screen-share picker and venmic audio.
+description: "Use when proving a voxland-desktop change in the real Electron app on a Linux desktop, including the screen-share picker and venmic audio."
 ---
 
 # Verify voxland-desktop
@@ -9,6 +9,7 @@ The app is an Electron shell around discord.com. Screen share on Wayland goes th
 
 ## Rules
 
+- Log in with a test alt. A second session on the developer's main account can drop them from a voice call, so `launch.sh` refuses to copy a main login. `VOXLAND_ALLOW_MAIN_LOGIN=1` overrides that; set it only after the developer confirms they aren't in a call.
 - Drive the picker and audio routing from fixtures. `Vesktop.Components.ScreenShare.openScreenSharePicker(screens, true, target)` renders the picker, and `VesktopNative.virtmic.start(request)` links audio. Neither makes a portal request.
 - A real share makes two or three portal requests (thumbnail, capture start, sometimes a renegotiation), and each can open the compositor's share picker. Run one only when the person at the desktop expects it, and kill any `hyprland-preview-share-picker` the run spawned (`pgrep -a -x hyprland-previe`).
 - If a share request is cancelled, do not retry it. Run `stop.sh`.
@@ -16,14 +17,14 @@ The app is an Electron shell around discord.com. Screen share on Wayland goes th
 ## Launch
 
 ```bash
-.claude/skills/verify-voxland-desktop/launch.sh   # builds dev, prints "ready: pid …, cdp 9447, log …"
+VOXLAND_VERIFY_PROFILE=<test-alt profile dir> .claude/skills/verify-voxland-desktop/launch.sh   # builds dev, prints "ready: pid …, cdp 9447, log …"
 ```
 
 If it exits non-zero it has already stopped the instance; read the log tail it prints.
 
 On Hyprland it creates a headless output, `voxverify`, at 20000,20000 and moves the dev window onto it once Discord has loaded, so the window renders and animates off the physical screens. The splash shows on the current workspace while Discord loads, and the main window until the move lands, normally within a second; `stop.sh` removes the output. Extra arguments go to Electron. `VOXLAND_REPO=<worktree>` builds and runs another checkout; `VOXLAND_VERIFY_DIR` gives it its own profile dir.
 
-On first launch it copies `~/.config/vesktop` into `$VOXLAND_VERIFY_DIR/config` and points `XDG_CONFIG_HOME` at the copy, so the dev build starts logged in and runs beside an installed Vesktop. `VOXLAND_CDP_PORT` overrides port 9447.
+On first launch it copies `VOXLAND_VERIFY_PROFILE` into `$VOXLAND_VERIFY_DIR/config` and points `XDG_CONFIG_HOME` at the copy, so the dev build runs beside an installed Voxland. Later launches reuse the copy; `stop.sh --purge` clears it. With no alt profile yet, pass a directory holding only `state.json` with `{"vencordDir":"<voxland checkout>/dist","firstLaunch":false}`: it starts logged out, and an alt login made there stays in the copy until the purge. `VOXLAND_CDP_PORT` overrides port 9447.
 
 ## Doctor
 
@@ -56,7 +57,7 @@ To drive the main-side display-media handler (`src/main/pickSource.ts`) without 
 
 Write to `$VOXLAND_VERIFY_DIR/evidence/` (default `~/.cache/voxland-verify/evidence/`), which survives cleanup. Capture the state before the action and the result after it. For audio routing, the result is the PipeWire links (`pw-dump`, `pw-link -l`) and the returned track labels; a screenshot alone does not prove routing. Open each PNG before claiming a visual result.
 
-A PR that changes what the app shows embeds before and after screenshots of the same states: before from `main`, after from the PR head. Build each with `VOXLAND_REPO=<checkout> launch.sh` and shoot both with the same script, for example `picker-shots.mjs`, so the pairs differ only by the change. A new state shows after only. A change to an interaction (opening, choosing, expanding) also links a short screen recording from `cdp.mjs record`.
+A PR that changes what the app shows embeds before and after screenshots of the same states: before from the PR's merge base with `dev`, after from the PR head. Build each with `VOXLAND_REPO=<checkout> launch.sh` and shoot both with the same script, for example `picker-shots.mjs`, so the pairs differ only by the change. A new state shows after only. A change to an interaction (opening, choosing, expanding) also links a short screen recording from `cdp.mjs record`.
 
 Crop every screenshot and recording to the surface under change. The Discord window around it shows other people's names and messages, so it never goes into a PR.
 

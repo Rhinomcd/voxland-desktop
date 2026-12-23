@@ -9,13 +9,13 @@ import { describe, expect, it } from "vite-plus/test";
 import { getMaxCaptureSize, scaleToPixelCount, toHardwareScale } from "./encodeSize";
 
 function encodedSize(width: number, height: number, scale: number) {
-    const even = (side: number) => Math.floor(side / 2) * 2;
-    return { width: Math.round(even(width) / scale), height: Math.round(even(height) / scale) };
+    return { width: Math.round(width / scale), height: Math.round(height / scale) };
 }
 
 describe("toHardwareScale", () => {
     it.each([
         [2541, 1386],
+        [2540, 1385],
         [2832, 1386],
         [1919, 1079],
         [1047, 1080],
@@ -39,9 +39,19 @@ describe("toHardwareScale", () => {
         });
     });
 
-    it("leaves full size and short sources unscaled", () => {
-        expect(toHardwareScale({ width: 2541, height: 1386 }, 1)).toBe(1);
-        expect(toHardwareScale({ width: 1280, height: 360 }, 2)).toBe(1);
+    it("leaves an even source at full size", () => {
+        expect(toHardwareScale({ width: 2832, height: 1386 }, 1)).toBe(1);
+    });
+
+    it("trims an odd source by a few pixels", () => {
+        const { width, height } = encodedSize(2541, 1386, toHardwareScale({ width: 2541, height: 1386 }, 1));
+
+        expect(width).toBeGreaterThanOrEqual(2536);
+        expect(height).toBeGreaterThanOrEqual(1382);
+    });
+
+    it("leaves sources that are too short for the hardware encoder alone", () => {
+        expect(toHardwareScale({ width: 1280, height: 300 }, 2)).toBe(2);
     });
 });
 

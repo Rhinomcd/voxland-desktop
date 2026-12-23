@@ -161,9 +161,9 @@ addPatch({
     scaleToPixelCount,
 
     getHardwareScale(track: MediaStreamTrack | null, scale: number | undefined) {
-        if (!track || !scale || !usesHardwareEncoding()) return scale;
+        if (!track || !usesHardwareEncoding()) return scale;
         const { width, height } = track.getSettings();
-        return width && height ? toHardwareScale({ width, height }, scale) : scale;
+        return width && height ? toHardwareScale({ width, height }, scale ?? 1) : scale;
     },
 
     keepHardwareEncoding(conn: any) {

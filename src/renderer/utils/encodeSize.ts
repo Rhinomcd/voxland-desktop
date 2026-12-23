@@ -27,24 +27,23 @@ export function scaleToPixelCount<T extends Size>(size: T, pixelCount: number): 
 
 /**
  * Returns the scaleResolutionDownBy closest to `scale` that a hardware encoder accepts for this source.
- * WebRTC trims the source to even sides, divides both by the scale and rounds to the nearest pixel.
+ * WebRTC divides both sides by the scale and rounds to the nearest pixel, so an odd source needs one above 1.
  */
-export function toHardwareScale(source: Size, scale: number): number {
-    const width = Math.floor(source.width / 2) * 2;
-    const height = Math.floor(source.height / 2) * 2;
-    if (!(scale > 1) || height <= MIN_HARDWARE_HEIGHT) return 1;
+export function toHardwareScale({ width, height }: Size, scale: number): number {
+    if (height < MIN_HARDWARE_HEIGHT) return scale;
+    if (scale <= 1 && width % 2 === 0 && height % 2 === 0) return 1;
 
-    const wanted = Math.max(height / scale, MIN_HARDWARE_HEIGHT);
+    const wanted = Math.max(height / Math.max(scale, 1), MIN_HARDWARE_HEIGHT);
     const nearest = Math.round(wanted / 2) * 2;
     for (let distance = 0; distance < height; distance += 2) {
         for (const scaledHeight of [nearest + distance, nearest - distance]) {
-            if (scaledHeight >= height || scaledHeight < MIN_HARDWARE_HEIGHT) continue;
+            if (scaledHeight > height || scaledHeight < MIN_HARDWARE_HEIGHT) continue;
 
             const scaledWidth = Math.round((width * scaledHeight) / height / 2) * 2;
-            const lowest = Math.max(height / (scaledHeight + 0.5), width / (scaledWidth + 0.5));
+            const lowest = Math.max(height / (scaledHeight + 0.5), width / (scaledWidth + 0.5), 1);
             const highest = Math.min(height / (scaledHeight - 0.5), width / (scaledWidth - 0.5));
             if (highest - lowest > 1e-6) return (lowest + highest) / 2;
         }
     }
-    return 1;
+    return scale;
 }

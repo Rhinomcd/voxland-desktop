@@ -129,6 +129,7 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
     let stopped = false;
     let attempts = 0;
     let startingUp = true;
+    let onSoftware = false;
     let prev: OutboundVideoSample | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -170,13 +171,16 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
                 if (curr && curr.framesEncoded > 0) {
                     if (prev) {
                         const finding = evaluateOutboundVideoSample(prev, curr);
-                        if (finding?.kind === "cpu-fallback") {
+                        const wasOnSoftware = onSoftware;
+                        onSoftware = finding?.kind === "cpu-fallback";
+                        // Resizing the shared window can use the software encoder for a moment
+                        if (finding && onSoftware && wasOnSoftware) {
                             deps.onFinding(finding);
                             cleanup();
                             return;
                         }
                         // A still picture also sends little data, so a low bitrate only counts at the start
-                        if (finding && startingUp) deps.onFinding(finding);
+                        if (finding?.kind === "bitrate-stall" && startingUp) deps.onFinding(finding);
                         if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) startingUp = false;
                     }
                     prev = curr;
@@ -187,7 +191,7 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
         }
 
         if (attempts >= startupAttempts) startingUp = false;
-        scheduleNext(startingUp ? intervalMs : steadyIntervalMs);
+        scheduleNext(startingUp || onSoftware ? intervalMs : steadyIntervalMs);
     };
 
     track.addEventListener("ended", cleanup, { once: true });

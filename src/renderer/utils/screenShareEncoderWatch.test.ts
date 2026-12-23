@@ -145,6 +145,13 @@ describe("startScreenShareEncoderWatch", () => {
         expect(onFinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "cpu-fallback" }));
     });
 
+    it("ignores a moment on the software encoder", async () => {
+        const { onFinding } = watch(ms => (ms > 98_000 && ms < 100_000 ? "OpenH264" : "VaapiVideoEncodeAccelerator"));
+
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(onFinding).not.toHaveBeenCalled();
+    });
+
     it("stops when asked", async () => {
         const { onFinding, stop } = watch(() => "OpenH264");
         stop();

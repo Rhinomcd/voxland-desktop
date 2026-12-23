@@ -161,27 +161,37 @@ addPatch({
     scaleToPixelCount,
 
     getHardwareScale(track: MediaStreamTrack | null, scale: number | undefined) {
-        if (!track || !usesHardwareEncoding()) return scale;
-        const { width, height } = track.getSettings();
-        return width && height ? toHardwareScale({ width, height }, scale ?? 1) : scale;
+        try {
+            if (!track || !usesHardwareEncoding()) return scale;
+            const { width, height } = track.getSettings();
+            return width && height ? toHardwareScale({ width, height }, scale ?? 1) : scale;
+        } catch (e) {
+            logger.error("Failed to pick a hardware encoder scale", e);
+            return scale;
+        }
     },
 
     keepHardwareEncoding(conn: any) {
-        if (!usesHardwareEncoding()) return false;
+        try {
+            if (!usesHardwareEncoding()) return false;
 
-        const track: MediaStreamTrack | null = conn.streamVideoTrack;
-        if (track) {
-            const { width, height } = track.getSettings();
-            const size = `${width}x${height}`;
-            if (trackSizes.get(track) !== size) {
-                trackSizes.set(track, size);
-                // The shared window was resized, so the scale may no longer give an even size
-                conn.setVideoEncoderParameters([
-                    { parameter: VIDEO_RESOLUTION_SCALE, value: conn.requestedVideoScale }
-                ]);
+            const track: MediaStreamTrack | null = conn.streamVideoTrack;
+            if (track) {
+                const { width, height } = track.getSettings();
+                const size = `${width}x${height}`;
+                if (trackSizes.get(track) !== size) {
+                    trackSizes.set(track, size);
+                    // The shared window was resized, so the scale may no longer give an even size
+                    conn.setVideoEncoderParameters([
+                        { parameter: VIDEO_RESOLUTION_SCALE, value: conn.requestedVideoScale }
+                    ]);
+                }
             }
+            return true;
+        } catch (e) {
+            logger.error("Failed to keep the hardware encoder", e);
+            return false;
         }
-        return true;
     },
 
     async updateOngoingStream(engine: any, { quality }: { quality?: { resolution: number; frameRate: number } }) {

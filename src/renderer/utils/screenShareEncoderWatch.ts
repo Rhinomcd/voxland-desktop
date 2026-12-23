@@ -116,16 +116,20 @@ export interface WatchEncoderDeps {
     onFinding: (finding: EncoderWatchFinding) => void;
     sampleDelayMs?: number;
     intervalMs?: number;
-    maxAttempts?: number;
+    steadyIntervalMs?: number;
+    startupAttempts?: number;
 }
 
 export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: WatchEncoderDeps): () => void {
     const sampleDelayMs = deps.sampleDelayMs ?? 6000;
     const intervalMs = deps.intervalMs ?? 3000;
-    const maxAttempts = deps.maxAttempts ?? 6;
+    const steadyIntervalMs = deps.steadyIntervalMs ?? 30_000;
+    const startupAttempts = deps.startupAttempts ?? 6;
 
     let stopped = false;
     let attempts = 0;
+    let startingUp = true;
+    let onSoftware = false;
     let prev: OutboundVideoSample | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -167,16 +171,17 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
                 if (curr && curr.framesEncoded > 0) {
                     if (prev) {
                         const finding = evaluateOutboundVideoSample(prev, curr);
-                        if (finding) {
+                        const wasOnSoftware = onSoftware;
+                        onSoftware = finding?.kind === "cpu-fallback";
+                        // Resizing the shared window can use the software encoder for a moment
+                        if (finding && onSoftware && wasOnSoftware) {
                             deps.onFinding(finding);
                             cleanup();
                             return;
                         }
-                        if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) {
-                            // Verified healthy steady-state hardware encoding
-                            cleanup();
-                            return;
-                        }
+                        // A still picture also sends little data, so a low bitrate only counts at the start
+                        if (finding?.kind === "bitrate-stall" && startingUp) deps.onFinding(finding);
+                        if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) startingUp = false;
                     }
                     prev = curr;
                 }
@@ -185,12 +190,8 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
             // Ignore transient stats errors while negotiating
         }
 
-        if (attempts >= maxAttempts) {
-            cleanup();
-            return;
-        }
-
-        scheduleNext(intervalMs);
+        if (attempts >= startupAttempts) startingUp = false;
+        scheduleNext(startingUp || onSoftware ? intervalMs : steadyIntervalMs);
     };
 
     track.addEventListener("ended", cleanup, { once: true });

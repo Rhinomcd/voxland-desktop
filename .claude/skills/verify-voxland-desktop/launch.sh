@@ -4,7 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=${VOXLAND_REPO:-$(git -C "$here" rev-parse --show-toplevel)}
-state=$(realpath -m "${VOXLAND_VERIFY_DIR:-$HOME/.cache/voxland-verify}")
+state=$(realpath -m -- "${VOXLAND_VERIFY_DIR:-$HOME/.cache/voxland-verify}")
 export VOXLAND_VERIFY_DIR=$state
 port=${VOXLAND_CDP_PORT:-9447}
 
@@ -58,29 +58,51 @@ move_to_headless_output() {
 }
 
 # A second session on the developer's own account can drop them from a voice call
+is_main_login() {
+    local path main
+    path=$(realpath -m -- "$1")
+    for main in "$HOME/.config" "${XDG_CONFIG_HOME:-$HOME/.config}"; do
+        main=$(realpath -m -- "$main/vesktop")
+        [[ $path != "$main" && $path != "$main"/* ]] || return 0
+    done
+    for main in "$HOME/.local/share" "${XDG_DATA_HOME:-$HOME/.local/share}"; do
+        main=$(realpath -m -- "$main/voxland/nightly/profile")
+        [[ $path != "$main" && $path != "$main"/* ]] || return 0
+    done
+    return 1
+}
+
 refuse_main_login() {
     [[ ${VOXLAND_ALLOW_MAIN_LOGIN:-} != 1 ]] || return 0
-    local main
-    for main in "$HOME/.config/vesktop" "${XDG_DATA_HOME:-$HOME/.local/share}/voxland/nightly/profile"; do
-        if [[ $1 == "$(realpath -m "$main")" ]]; then
-            echo "refusing $1: it is the developer's main Discord login. Set VOXLAND_VERIFY_PROFILE to a test-alt profile, or VOXLAND_ALLOW_MAIN_LOGIN=1 once they confirm they aren't in a call" >&2
+    local path
+    while IFS= read -r -d '' path; do
+        if is_main_login "$path"; then
+            echo "refusing $1: $path is the developer's main Discord login. Set VOXLAND_VERIFY_PROFILE to a test-alt profile, or VOXLAND_ALLOW_MAIN_LOGIN=1 once they confirm they aren't in a call" >&2
             exit 1
         fi
-    done
+    done < <(printf '%s\0' "$1"; [[ ! -d $1 ]] || find "$1" -type l -print0)
 }
+
+for arg in "$@"; do
+    if [[ $arg == --user-data-dir* ]]; then
+        echo "--user-data-dir would open that profile directly; use VOXLAND_VERIFY_PROFILE, which is copied" >&2
+        exit 1
+    fi
+done
 
 copy=$state/config/vesktop
 if [[ -d $copy ]]; then
-    source_profile=$(cat "$state/config/profile-source" 2>/dev/null) ||
+    source_profile=$(cat "$state/config/profile-source" 2>/dev/null) && [[ -n $source_profile ]] ||
         { echo "$copy has no recorded source, so it may be a main login; run stop.sh --purge first" >&2; exit 1; }
-    if [[ -n ${VOXLAND_VERIFY_PROFILE:-} && $(realpath -m "$VOXLAND_VERIFY_PROFILE") != "$source_profile" ]]; then
+    if [[ -n ${VOXLAND_VERIFY_PROFILE:-} && $(realpath -m -- "$VOXLAND_VERIFY_PROFILE") != "$source_profile" ]]; then
         echo "$copy was copied from $source_profile; run stop.sh --purge first to switch profiles" >&2
         exit 1
     fi
     refuse_main_login "$source_profile"
+    refuse_main_login "$copy"
 else
     [[ -n ${VOXLAND_VERIFY_PROFILE:-} ]] || { echo "set VOXLAND_VERIFY_PROFILE to a test-alt profile directory" >&2; exit 1; }
-    source_profile=$(realpath -m "$VOXLAND_VERIFY_PROFILE")
+    source_profile=$(realpath -m -- "$VOXLAND_VERIFY_PROFILE")
     refuse_main_login "$source_profile"
     [[ -d $source_profile ]] || { echo "no profile at $source_profile" >&2; exit 1; }
     mkdir -p -m 700 "$state/config"

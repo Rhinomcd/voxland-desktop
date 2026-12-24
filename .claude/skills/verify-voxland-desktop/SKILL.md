@@ -22,7 +22,7 @@ VOXLAND_VERIFY_PROFILE=<test-alt profile dir> .claude/skills/verify-voxland-desk
 
 If it exits non-zero it has already stopped the instance; read the log tail it prints.
 
-On Hyprland it creates a headless output, `voxverify`, at 20000,20000 and moves the dev window onto it once Discord has loaded, so the window renders and animates off the physical screens. The splash shows on the current workspace while Discord loads, and the main window until the move lands, normally within a second; `stop.sh` removes the output. Extra arguments go to Electron. `VOXLAND_REPO=<worktree>` builds and runs another checkout; `VOXLAND_VERIFY_DIR` gives it its own profile dir.
+On Hyprland it creates a headless output, `voxverify`, at 20000,20000 and moves the dev window onto it once Discord has loaded, so the window renders and animates off the physical screens. The splash shows on the current workspace while Discord loads, and the main window until the move lands, normally within a second; `stop.sh` removes the output. Extra arguments go to Electron, except `--user-data-dir`, which is refused because it would skip the copy. `VOXLAND_REPO=<worktree>` builds and runs another checkout; `VOXLAND_VERIFY_DIR` gives it its own profile dir.
 
 On first launch it copies `VOXLAND_VERIFY_PROFILE` into `$VOXLAND_VERIFY_DIR/config` and points `XDG_CONFIG_HOME` at the copy, so the dev build runs beside an installed Voxland. Later launches reuse the copy; `stop.sh --purge` clears it. With no alt profile yet, pass a directory holding only `state.json` with `{"vencordDir":"<voxland checkout>/dist","firstLaunch":false}`: it starts logged out, and an alt login made there stays in the copy until the purge. `VOXLAND_CDP_PORT` overrides port 9447.
 

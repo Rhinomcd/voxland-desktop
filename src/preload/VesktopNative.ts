@@ -7,6 +7,7 @@
 import { ipcRenderer } from "electron/renderer";
 import type { IpcMessage, IpcResponse } from "main/ipcCommands";
 import type { AudioAppList, AudioRequest } from "shared/screenShareAudio";
+import type { RendererLogData, RendererLogEvent } from "shared/screenShareLog";
 import type { Settings } from "shared/settings";
 import type { ExternalTriggers, KeybindStatus } from "shared/utils/keybind";
 
@@ -104,7 +105,9 @@ export const VesktopNative = {
     },
     debug: {
         launchGpu: () => invoke<void>(IpcEvents.DEBUG_LAUNCH_GPU),
-        launchWebrtcInternals: () => invoke<void>(IpcEvents.DEBUG_LAUNCH_WEBRTC_INTERNALS)
+        launchWebrtcInternals: () => invoke<void>(IpcEvents.DEBUG_LAUNCH_WEBRTC_INTERNALS),
+        logScreenShare: (event: RendererLogEvent, data?: RendererLogData) =>
+            invoke<void>(IpcEvents.SCREEN_SHARE_LOG, event, data)
     },
     rpc: {
         ready: () => invoke<void>(IpcEvents.RPC_READY),

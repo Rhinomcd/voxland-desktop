@@ -13,16 +13,18 @@ function makeHarness(hardwareEncodingActive = true) {
     const log = vi.fn();
     const confirmRelaunch = vi.fn(async () => true);
     const relaunch = vi.fn();
+    const onUnexpectedExit = vi.fn();
 
     const handle = createGpuCrashHandler({
         isHardwareEncodingActive: () => hardwareEncodingActive,
+        onUnexpectedExit,
         log,
         notify: n => notifications.push(n),
         confirmRelaunch,
         relaunch
     });
 
-    return { handle, notifications, log, confirmRelaunch, relaunch };
+    return { handle, notifications, log, confirmRelaunch, relaunch, onUnexpectedExit };
 }
 
 describe("createGpuCrashHandler", () => {
@@ -61,5 +63,25 @@ describe("createGpuCrashHandler", () => {
         const inactive = makeHarness(false);
         expect(inactive.handle({ type: "GPU", reason: "crashed", exitCode: 11 })).toBe(false);
         expect(inactive.notifications).toHaveLength(0);
+    });
+
+    it("reports every unexpected GPU exit, even after notifying or without hardware encoding", () => {
+        const active = makeHarness(true);
+        active.handle({ type: "GPU", reason: "crashed", exitCode: 11 });
+        active.handle({ type: "GPU", reason: "oom", exitCode: 9 });
+        active.handle({ type: "GPU", reason: "clean-exit", exitCode: 0 });
+        active.handle({ type: "Utility", reason: "crashed" });
+        expect(active.onUnexpectedExit.mock.calls).toEqual([
+            [{ reason: "crashed", exitCode: 11, hardwareEncodingActive: true }],
+            [{ reason: "oom", exitCode: 9, hardwareEncodingActive: true }]
+        ]);
+
+        const inactive = makeHarness(false);
+        inactive.handle({ type: "GPU", reason: "killed", exitCode: 15 });
+        expect(inactive.onUnexpectedExit).toHaveBeenCalledExactlyOnceWith({
+            reason: "killed",
+            exitCode: 15,
+            hardwareEncodingActive: false
+        });
     });
 });

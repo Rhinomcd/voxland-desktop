@@ -11,13 +11,15 @@ import { createGpuFeatureGuard, type GpuFeatureGuardNotification } from "./gpuFe
 function makeGuard(encodingActive = true, decodeLeakGuard = true) {
     const notifications: GpuFeatureGuardNotification[] = [];
     const log = vi.fn();
+    const onStatusChange = vi.fn();
     const check = createGpuFeatureGuard({
         isHardwareEncodingActive: () => encodingActive,
         isDecodeLeakGuardActive: () => decodeLeakGuard,
+        onStatusChange,
         log,
         notify: n => notifications.push(n)
     });
-    return { check, notifications, log };
+    return { check, notifications, log, onStatusChange };
 }
 
 describe("createGpuFeatureGuard", () => {
@@ -59,5 +61,15 @@ describe("createGpuFeatureGuard", () => {
 
         expect(check({ video_encode: "disabled_software", video_decode: "enabled" })).toEqual([]);
         expect(notifications).toHaveLength(0);
+    });
+
+    it("reports the first status and then only encode or decode changes", () => {
+        const { check, onStatusChange } = makeGuard(false, false);
+        const healthy = { video_encode: "enabled", video_decode: "disabled_software" };
+        const software = { video_encode: "disabled_software", video_decode: "disabled_software" };
+
+        for (const status of [healthy, { ...healthy, webgl: "enabled" }, software, software, healthy]) check(status);
+
+        expect(onStatusChange.mock.calls).toEqual([[healthy], [software], [healthy]]);
     });
 });

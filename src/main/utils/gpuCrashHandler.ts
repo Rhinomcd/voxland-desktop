@@ -16,8 +16,15 @@ export interface GpuCrashNotification {
     onClick: () => void;
 }
 
+export interface GpuProcessExit {
+    reason: string;
+    exitCode?: number;
+    hardwareEncodingActive: boolean;
+}
+
 export interface GpuCrashHandlerDeps {
     isHardwareEncodingActive: () => boolean;
+    onUnexpectedExit: (exit: GpuProcessExit) => void;
     log: (message: string) => void;
     notify: (notification: GpuCrashNotification) => void;
     confirmRelaunch: () => Promise<boolean>;
@@ -33,7 +40,10 @@ export function createGpuCrashHandler(deps: GpuCrashHandlerDeps) {
             return false;
         }
 
-        if (!deps.isHardwareEncodingActive()) {
+        const hardwareEncodingActive = deps.isHardwareEncodingActive();
+        deps.onUnexpectedExit({ reason: details.reason, exitCode: details.exitCode, hardwareEncodingActive });
+
+        if (!hardwareEncodingActive) {
             return false;
         }
 

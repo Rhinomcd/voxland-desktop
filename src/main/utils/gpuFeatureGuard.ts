@@ -17,6 +17,7 @@ export interface GpuFeatureGuardNotification {
 export interface GpuFeatureGuardDeps {
     isHardwareEncodingActive: () => boolean;
     isDecodeLeakGuardActive: () => boolean;
+    onStatusChange: (status: GpuFeatureStatusLike) => void;
     log: (message: string) => void;
     notify: (notification: GpuFeatureGuardNotification) => void;
 }
@@ -24,9 +25,16 @@ export interface GpuFeatureGuardDeps {
 export function createGpuFeatureGuard(deps: GpuFeatureGuardDeps) {
     let encodeAlerted = false;
     let decodeAlerted = false;
+    let lastStatus: GpuFeatureStatusLike | undefined;
 
     return (status: GpuFeatureStatusLike): string[] => {
         const issues: string[] = [];
+
+        const { video_encode, video_decode } = status;
+        if (!lastStatus || lastStatus.video_encode !== video_encode || lastStatus.video_decode !== video_decode) {
+            lastStatus = { video_encode, video_decode };
+            deps.onStatusChange(lastStatus);
+        }
 
         if (deps.isHardwareEncodingActive() && status.video_encode && status.video_encode !== "enabled") {
             const detail = `GPU hardware video encoding is inactive (video_encode=${status.video_encode}). Screenshares will fall back to CPU encoding.`;

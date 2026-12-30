@@ -13,6 +13,7 @@ import type { StreamPick } from "shared/screenShare";
 import { readCaptureTarget } from "./captureTarget";
 import { sendRendererCommand } from "./ipcCommands";
 import { createSourcePicker } from "./pickSource";
+import { screenShareLog } from "./screenShareLogger";
 import { handle } from "./utils/ipcWrappers";
 
 export function registerScreenShareHandler() {
@@ -25,7 +26,8 @@ export function registerScreenShareHandler() {
                     thumbnailSize: { width, height: width * (9 / 16) }
                 }),
             readCaptureTarget,
-            openPicker: request => sendRendererCommand<StreamPick>(IpcCommands.SCREEN_SHARE_PICKER, request)
+            openPicker: request => sendRendererCommand<StreamPick>(IpcCommands.SCREEN_SHARE_PICKER, request),
+            onPick: pick => screenShareLog.log("share-pick", { ...pick })
         }
     );
 

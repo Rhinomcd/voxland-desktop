@@ -18,10 +18,12 @@ import { setBadgeCount } from "./appBadge";
 import { autoStart } from "./autoStart";
 import { enableHardwareAcceleration } from "./main";
 import { isMainWindowSender, mainWin, showStartupError } from "./mainWindow";
+import { screenShareLog } from "./screenShareLogger";
 import { Settings, State } from "./settings";
 import { handle, handleSync } from "./utils/ipcWrappers";
 import { PopoutWindows } from "./utils/popout";
 import { relaunch } from "./utils/relaunch";
+import { createRateLimiter } from "./utils/screenShareLog";
 import { showWindow } from "./utils/showWindow";
 import { pickVencordDir } from "./utils/vencordLoader";
 import { VENCORD_FILES_DIR } from "./vencordFilesDir";
@@ -152,3 +154,8 @@ function openDebugPage(page: string) {
 
 handle(IpcEvents.DEBUG_LAUNCH_GPU, () => openDebugPage("chrome://gpu"));
 handle(IpcEvents.DEBUG_LAUNCH_WEBRTC_INTERNALS, () => openDebugPage("chrome://webrtc-internals"));
+
+const canRendererLog = createRateLimiter(60, 10_000);
+handle(IpcEvents.SCREEN_SHARE_LOG, (_, event: string, data?: Record<string, unknown>) => {
+    if (canRendererLog()) screenShareLog.log(event, data, "renderer");
+});

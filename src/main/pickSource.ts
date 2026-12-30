@@ -33,10 +33,21 @@ export interface PickerRequest {
     target?: CaptureTarget | null;
 }
 
+export interface SharePickSummary {
+    kind: CaptureTarget["kind"] | "unknown";
+    label?: string;
+    windowPid?: number;
+    sourceCount: number;
+    skipped: boolean;
+    outcome: "picked" | "cancelled" | "error";
+    error?: string;
+}
+
 export interface PickSourceDeps {
     getSources(thumbnailWidth: number): Promise<CapturerSource[]>;
     readCaptureTarget(requestedAt: number): Promise<CaptureTarget | null>;
     openPicker(request: PickerRequest): Promise<StreamPick | null>;
+    onPick(summary: SharePickSummary): void;
 }
 
 interface DisplayMediaRequest {
@@ -46,7 +57,8 @@ interface DisplayMediaRequest {
 
 interface Strategy {
     thumbnailWidth: number;
-    pick(sources: CapturerSource[], requestedAt: number): Promise<Streams | null>;
+    skipPicker: boolean;
+    pick(sources: CapturerSource[], target: CaptureTarget | null): Promise<Streams | null>;
 }
 
 const toScreen = ({ id, name, thumbnail }: CapturerSource): PickerScreen => ({ id, name, url: thumbnail.toDataURL() });
@@ -72,10 +84,10 @@ export function createSourcePicker(host: Host, deps: PickSourceDeps) {
     const wayland: Strategy = {
         // the portal only ever returns the one source the user picked, so fetch it at full size right away
         thumbnailWidth: 1920,
-        async pick([video], requestedAt) {
+        skipPicker: true,
+        async pick([video], target) {
             if (!video) return null;
 
-            const target = await deps.readCaptureTarget(requestedAt);
             const stream = await deps.openPicker({
                 screens: [{ ...toScreen(video), name: target?.kind === "window" ? target.label : video.name }],
                 skipPicker: true,
@@ -87,6 +99,7 @@ export function createSourcePicker(host: Host, deps: PickSourceDeps) {
 
     const windowsLoopback: Strategy = {
         thumbnailWidth: 176,
+        skipPicker: false,
         async pick(sources) {
             const picked = await chooseFromList(sources);
             if (!picked) return null;
@@ -103,6 +116,7 @@ export function createSourcePicker(host: Host, deps: PickSourceDeps) {
 
     const list: Strategy = {
         thumbnailWidth: 176,
+        skipPicker: false,
         async pick(sources) {
             const picked = await chooseFromList(sources);
             return picked && { video: picked.source };
@@ -119,11 +133,33 @@ export function createSourcePicker(host: Host, deps: PickSourceDeps) {
             }
 
             const requestedAt = Date.now();
+            const { skipPicker } = strategy;
+            let sources: CapturerSource[] = [];
+            let target: CaptureTarget | null = null;
+
+            const report = (outcome: SharePickSummary["outcome"], error?: string) =>
+                deps.onPick({
+                    kind: target?.kind ?? "unknown",
+                    label: target?.kind === "window" ? target.label : undefined,
+                    windowPid: target?.kind === "window" ? target.window.pid : undefined,
+                    sourceCount: sources.length,
+                    skipped: skipPicker,
+                    outcome,
+                    error
+                });
+
             try {
-                const sources = await deps.getSources(strategy.thumbnailWidth);
-                return await strategy.pick(sources, requestedAt);
+                sources = await deps.getSources(strategy.thumbnailWidth);
+                if (skipPicker && sources.length) target = await deps.readCaptureTarget(requestedAt);
+                const streams = await strategy.pick(sources, target);
+                report(streams ? "picked" : "cancelled");
+                return streams;
             } catch (e) {
                 console.error("Error during screenshare picker", e);
+                const error = String(e);
+                // The renderer's picker rejects with this when the user closes it
+                if (error === "Aborted") report("cancelled");
+                else report("error", error);
                 return null;
             }
         },

@@ -8,7 +8,13 @@ import type { StreamPick } from "shared/screenShare";
 import type { CaptureTarget } from "shared/screenShareAudio";
 import { describe, expect, it } from "vite-plus/test";
 
-import { type CapturerSource, createSourcePicker, type Host, type PickerRequest } from "./pickSource";
+import {
+    type CapturerSource,
+    createSourcePicker,
+    type Host,
+    type PickerRequest,
+    type SharePickSummary
+} from "./pickSource";
 
 const linux: Host = { platform: "linux", env: {}, osRelease: "6.12.0" };
 const wayland: Host = { ...linux, env: { XDG_SESSION_TYPE: "wayland" } };
@@ -25,27 +31,29 @@ const sources = [source("screen:0:0", "Screen 1"), source("window:1:0", "Game")]
 function setup(host: Host, { pick = null as StreamPick | null, target = null as CaptureTarget | null } = {}) {
     const widths: number[] = [];
     const pickerRequests: PickerRequest[] = [];
+    const picks: SharePickSummary[] = [];
     let thumbnailDuringPick: string | undefined;
 
     const picker = createSourcePicker(host, {
         async getSources(width) {
             widths.push(width);
-            return sources;
+            return host === wayland || host.env.WAYLAND_DISPLAY ? sources.slice(0, 1) : sources;
         },
         readCaptureTarget: async () => target,
         async openPicker(request) {
             pickerRequests.push(request);
             thumbnailDuringPick = await picker.getLargeThumbnail("window:1:0");
             return pick;
-        }
+        },
+        onPick: summary => picks.push(summary)
     });
 
-    return { picker, widths, pickerRequests, thumbnailDuringPick: () => thumbnailDuringPick };
+    return { picker, widths, pickerRequests, picks, thumbnailDuringPick: () => thumbnailDuringPick };
 }
 
 describe("pickSource", () => {
     it("refuses other sites sharing the session (openLinksWithElectron) without listing sources", async () => {
-        const { picker, widths } = setup(linux, { pick: { id: "window:1:0", audio: false } });
+        const { picker, widths, picks } = setup(linux, { pick: { id: "window:1:0", audio: false } });
 
         for (const url of [
             "https://example.com/",
@@ -72,6 +80,7 @@ describe("pickSource", () => {
         ).toBeNull();
         expect(await picker.pickSource({ frame: null, securityOrigin: "https://discord.com" })).toBeNull();
         expect(widths).toEqual([]);
+        expect(picks).toEqual([]);
     });
 
     it("default: shows every source in the picker and shares the chosen one", async () => {
@@ -118,30 +127,55 @@ describe("pickSource", () => {
             window: { pid: 42, address: "0x1" },
             pids: [42]
         };
-        const { picker, widths, pickerRequests } = setup(wayland, { pick: { id: "screen:0:0", audio: true }, target });
+        const { picker, widths, pickerRequests, picks } = setup(wayland, {
+            pick: { id: "screen:0:0", audio: true },
+            target
+        });
 
         expect(await picker.pickSource(discord)).toEqual({ video: sources[0] });
         expect(widths).toEqual([1920]);
         expect(pickerRequests).toEqual([
             { screens: [{ id: "screen:0:0", name: "Firefox", url: "data:screen:0:0" }], skipPicker: true, target }
         ]);
+        expect(picks).toEqual([
+            { kind: "window", label: "Firefox", windowPid: 42, sourceCount: 1, skipped: true, outcome: "picked" }
+        ]);
     });
 
     it("wayland: detected from WAYLAND_DISPLAY too, and shares nothing when the modal is cancelled", async () => {
-        const { picker, widths } = setup({ ...linux, env: { WAYLAND_DISPLAY: "wayland-1" } });
+        const { picker, widths, picks } = setup({ ...linux, env: { WAYLAND_DISPLAY: "wayland-1" } });
 
         expect(await picker.pickSource(discord)).toBeNull();
         expect(widths).toEqual([1920]);
+        expect(picks).toEqual([{ kind: "unknown", sourceCount: 1, skipped: true, outcome: "cancelled" }]);
     });
 
-    it("shares nothing when listing sources fails", async () => {
+    it("records a closed picker, which rejects, as cancelled", async () => {
+        const picks: SharePickSummary[] = [];
         const picker = createSourcePicker(linux, {
-            getSources: () => Promise.reject(new Error("no capturer")),
+            getSources: async () => sources,
             readCaptureTarget: async () => null,
-            openPicker: async () => ({ id: "screen:0:0", audio: false })
+            openPicker: () => Promise.reject("Aborted"),
+            onPick: summary => picks.push(summary)
         });
 
         expect(await picker.pickSource(discord)).toBeNull();
+        expect(picks).toEqual([{ kind: "unknown", sourceCount: 2, skipped: false, outcome: "cancelled" }]);
+    });
+
+    it("shares nothing when listing sources fails", async () => {
+        const picks: SharePickSummary[] = [];
+        const picker = createSourcePicker(linux, {
+            getSources: () => Promise.reject(new Error("no capturer")),
+            readCaptureTarget: async () => null,
+            openPicker: async () => ({ id: "screen:0:0", audio: false }),
+            onPick: summary => picks.push(summary)
+        });
+
+        expect(await picker.pickSource(discord)).toBeNull();
+        expect(picks).toEqual([
+            { kind: "unknown", sourceCount: 0, skipped: false, outcome: "error", error: "Error: no capturer" }
+        ]);
     });
 });
 

@@ -104,7 +104,9 @@ export const VesktopNative = {
     },
     debug: {
         launchGpu: () => invoke<void>(IpcEvents.DEBUG_LAUNCH_GPU),
-        launchWebrtcInternals: () => invoke<void>(IpcEvents.DEBUG_LAUNCH_WEBRTC_INTERNALS)
+        launchWebrtcInternals: () => invoke<void>(IpcEvents.DEBUG_LAUNCH_WEBRTC_INTERNALS),
+        logScreenShare: (event: string, data?: Record<string, unknown>) =>
+            invoke<void>(IpcEvents.SCREEN_SHARE_LOG, event, data)
     },
     rpc: {
         ready: () => invoke<void>(IpcEvents.RPC_READY),

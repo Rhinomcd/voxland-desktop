@@ -32,7 +32,15 @@ if (existsSync(RESET_MARKER_FILE)) {
         vencordDir = JSON.parse(readFileSync(statePath, "utf-8"))?.vencordDir;
     } catch {}
     try {
-        for (const entry of ["sessionData", "settings", "themes", "userAssets", "settings.json", "state.json"]) {
+        for (const entry of [
+            "sessionData",
+            "settings",
+            "themes",
+            "userAssets",
+            "logs",
+            "settings.json",
+            "state.json"
+        ]) {
             rmSync(join(DATA_DIR, entry), { recursive: true, force: true, maxRetries: 5 });
         }
         if (typeof vencordDir === "string" && vencordDir) writeFileSync(statePath, JSON.stringify({ vencordDir }));

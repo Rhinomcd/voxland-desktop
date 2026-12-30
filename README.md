@@ -61,6 +61,14 @@ Voxland uses `pw-dump` (in `pipewire` on Arch, `pipewire-utils` on Fedora, `pipe
 
 Without the hook, Voxland cannot tell what you shared, so the stream starts without audio and the picker asks you to choose it.
 
+## Screen share log
+
+Voxland records what happens to each screen share in `logs/screenshare.jsonl` inside the profile directory (`~/.config/vesktop`, or `~/.local/share/voxland/nightly/profile` for Nightly). Each line is a timestamped JSON event, such as an encoder change, a bitrate drop, a frame stall, packet loss, a connection change or a GPU process crash. The log stays on your machine and includes the titles of windows you share. It rotates to `screenshare.1.jsonl` at 2 MiB, and resetting Vesktop deletes both files.
+
+```sh
+jq -c 'select(.event != "app-start") | [.ts, .event, .data]' ~/.config/vesktop/logs/screenshare.jsonl
+```
+
 ## Global keybinds
 
 Configure them in the app's Vesktop settings, or from Discord's Keybinds and Voice & Video settings.

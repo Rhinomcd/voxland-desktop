@@ -18,6 +18,7 @@ import { setBadgeCount } from "./appBadge";
 import { autoStart } from "./autoStart";
 import { enableHardwareAcceleration } from "./main";
 import { isMainWindowSender, mainWin, showStartupError } from "./mainWindow";
+import { screenShareLog } from "./screenShareLogger";
 import { Settings, State } from "./settings";
 import { handle, handleSync } from "./utils/ipcWrappers";
 import { PopoutWindows } from "./utils/popout";
@@ -152,3 +153,6 @@ function openDebugPage(page: string) {
 
 handle(IpcEvents.DEBUG_LAUNCH_GPU, () => openDebugPage("chrome://gpu"));
 handle(IpcEvents.DEBUG_LAUNCH_WEBRTC_INTERNALS, () => openDebugPage("chrome://webrtc-internals"));
+handle(IpcEvents.SCREEN_SHARE_LOG, (_, event: string, data?: Record<string, unknown>) =>
+    screenShareLog.log(event, data, "renderer")
+);

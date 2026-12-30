@@ -21,6 +21,7 @@ import {
     type ProcessInfo,
     withDescendants
 } from "./captureTarget";
+import { screenShareLog } from "./screenShareLogger";
 import { Settings } from "./settings";
 import { handle } from "./utils/ipcWrappers";
 
@@ -34,6 +35,17 @@ let initialized = false;
 
 let hasPipewirePulse = false;
 let isGlibCxxOutdated = false;
+
+type VirtmicStage = "import" | "init" | "pw-dump" | "apply";
+
+/** Stages that failed last time, so a failure that repeats on every refresh is logged once. */
+const failingStages = new Set<VirtmicStage>();
+
+function logVirtmicError(stage: VirtmicStage, error: unknown) {
+    if (failingStages.has(stage)) return;
+    failingStages.add(stage);
+    screenShareLog.log("virtmic-error", { stage, error: String(error) });
+}
 
 function importVenmic() {
     if (imported) {
@@ -49,6 +61,7 @@ function importVenmic() {
         hasPipewirePulse = PatchBay.hasPipeWire();
     } catch (e: any) {
         console.error("Failed to import venmic", e);
+        logVirtmicError("import", e);
         isGlibCxxOutdated = (e?.stack || e?.message || "").toLowerCase().includes("glibc");
     }
 }
@@ -65,6 +78,7 @@ function obtainVenmic() {
             patchBayInstance = new PatchBay();
         } catch (e: any) {
             console.error("Failed to instantiate venmic", e);
+            logVirtmicError("init", e);
         }
     }
 
@@ -134,8 +148,11 @@ async function getPipeWireClients() {
     } catch (e) {
         if (!warnedAboutPwDump) console.warn("pw-dump failed; apps that put no pid on their nodes can't be matched", e);
         warnedAboutPwDump = true;
+        logVirtmicError("pw-dump", e);
         return null;
     }
+
+    failingStages.delete("pw-dump");
 
     return clients;
 }
@@ -388,15 +405,16 @@ let refreshTimer: NodeJS.Timeout | undefined;
 let generation = 0;
 let detachFromRenderer: (() => void) | undefined;
 
-async function applyActiveRequest(venmic: PatchBayType) {
+async function linkActiveRequest(venmic: PatchBayType) {
     const request = activeRequest;
-    if (!request) return;
+    if (!request) return false;
 
     const snapshot = await takeSnapshot(venmic);
-    if (request !== activeRequest) return;
+    const lookupSucceeded = snapshot.hasClients && snapshot.windows !== null;
+    if (request !== activeRequest) return lookupSucceeded;
 
     const data = resolveLinkData(request, snapshot);
-    if (!data) return;
+    if (!data) return lookupSucceeded;
 
     // venmic.link() tears down every link first and links new nodes under the current options by itself, so
     // relink only when a node would change sides, or to drop filters a reused pid or client id could otherwise match
@@ -405,21 +423,36 @@ async function applyActiveRequest(venmic: PatchBayType) {
         !narrowsInclude(activeData.include, data.include) &&
         linkedNodes(activeData, snapshot.nodes) === linkedNodes(data, snapshot.nodes)
     )
-        return;
+        return lookupSucceeded;
 
     venmic.link(data);
     activeData = data;
+    return lookupSucceeded;
+}
+
+/** Returns whether the PipeWire and window lookups succeeded. */
+async function applyActiveRequest(venmic: PatchBayType) {
+    try {
+        const lookupSucceeded = await linkActiveRequest(venmic);
+        failingStages.delete("apply");
+        return lookupSucceeded;
+    } catch (e) {
+        console.error(e);
+        logVirtmicError("apply", e);
+        return false;
+    }
 }
 
 /** Re-resolves while sharing so audio follows processes and PipeWire clients that appear after Go Live. */
 function scheduleRefresh(venmic: PatchBayType, gen: number) {
     refreshTimer = setTimeout(async () => {
-        await applyActiveRequest(venmic).catch(console.error);
+        await applyActiveRequest(venmic);
         if (gen === generation) scheduleRefresh(venmic, gen);
     }, 3000);
 }
 
-function stopVirtmic() {
+function stopVirtmic(reason: "requested" | "renderer-gone") {
+    if (activeRequest) screenShareLog.log("virtmic-stop", { kind: activeRequest.kind, reason });
     clearTimeout(refreshTimer);
     generation++;
     activeRequest = null;
@@ -432,7 +465,7 @@ function stopVirtmic() {
 /** The renderer normally stops the share; this covers reloads and crashes that never send STREAM_CLOSE. */
 function stopWhenRendererGoes(renderer: WebContents) {
     detachFromRenderer?.();
-    const stop = () => stopVirtmic();
+    const stop = () => stopVirtmic("renderer-gone");
     renderer.once("render-process-gone", stop);
     renderer.once("did-navigate", stop);
     renderer.once("destroyed", stop);
@@ -452,14 +485,18 @@ handle(IpcEvents.VIRT_MIC_LIST, async (): Promise<AudioAppList> => {
 
 handle(IpcEvents.VIRT_MIC_START, async (e, request: AudioRequest) => {
     const venmic = obtainVenmic();
-    if (!venmic) return;
+    if (!venmic) {
+        screenShareLog.log("virtmic-start", { kind: request.kind, lookupSucceeded: false });
+        return;
+    }
 
     clearTimeout(refreshTimer);
     const gen = ++generation;
     activeRequest = request;
     activeData = null;
     stopWhenRendererGoes(e.sender);
-    await applyActiveRequest(venmic).catch(console.error);
+    const lookupSucceeded = await applyActiveRequest(venmic);
+    screenShareLog.log("virtmic-start", { kind: request.kind, lookupSucceeded });
 
     if (gen === generation) scheduleRefresh(venmic, gen);
 });
@@ -468,4 +505,4 @@ handle(IpcEvents.VIRT_MIC_UNMUTE, () => {
     return obtainVenmic()?.unmute();
 });
 
-handle(IpcEvents.VIRT_MIC_STOP, () => stopVirtmic());
+handle(IpcEvents.VIRT_MIC_STOP, () => stopVirtmic("requested"));

@@ -22,6 +22,7 @@ import { initKeybinds, runShortcutCommand } from "./keybinds";
 import { createWindows, mainWin, openDeepLink } from "./mainWindow";
 import { registerMediaPermissionsHandler } from "./mediaPermissions";
 import { registerScreenShareHandler } from "./screenShare";
+import { screenShareLog } from "./screenShareLogger";
 import { Settings, State } from "./settings";
 import { createGpuCrashHandler } from "./utils/gpuCrashHandler";
 import { createGpuFeatureGuard } from "./utils/gpuFeatureGuard";
@@ -95,12 +96,25 @@ function init() {
         console.log("Disabled Chromium features:", disabledFeaturesArray.join(", "));
     }
 
+    screenShareLog.log("app-start", {
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        platform: process.platform,
+        hardwareAcceleration: enableHardwareAcceleration,
+        hardwareVideoEncoding,
+        hardwareVideoAcceleration,
+        enabledFeatures: enabledFeaturesArray,
+        disabledFeatures: disabledFeaturesArray
+    });
+
     // In the Flatpak on SteamOS the theme is detected as light, but SteamOS only has a dark mode, so we just override it
     if (isDeckGameMode) nativeTheme.themeSource = "dark";
 
     const activeNotifications = new Set<Notification>();
     const handleGpuCrash = createGpuCrashHandler({
         isHardwareEncodingActive: () => enableHardwareAcceleration && Boolean(Settings.store.hardwareVideoEncoding),
+        onUnexpectedExit: exit => screenShareLog.log("gpu-process-gone", { ...exit }),
         log: message => console.warn(message),
         notify: ({ title, body, onClick }) => {
             if (!app.isReady() || !Notification.isSupported()) return;
@@ -133,6 +147,7 @@ function init() {
         isHardwareEncodingActive: () => enableHardwareAcceleration && Boolean(hardwareVideoEncoding),
         isDecodeLeakGuardActive: () =>
             isLinux && enableHardwareAcceleration && Boolean(hardwareVideoEncoding) && !hardwareVideoAcceleration,
+        onStatusChange: status => screenShareLog.log("gpu-feature-status", { ...status }),
         log: message => console.warn(message),
         notify: ({ title, body }) => {
             if (!app.isReady() || !Notification.isSupported()) return;

@@ -518,10 +518,50 @@ describe("degradation events", () => {
     const software = { encoderImplementation: "OpenH264", powerEfficientEncoder: false };
     const hardware = { encoderImplementation: "VaapiVideoEncodeAccelerator", powerEfficientEncoder: true };
 
-    it.each([
-        ["connection", (s: ReturnType<typeof share>) => (s.connection.pc = s.createPc())],
-        ["SSRC", (s: ReturnType<typeof share>) => (s.video.ssrc = 2)]
-    ])("does not add up software samples from before and after a new %s", async (_name, replace) => {
+    const replacements: [string, (s: ReturnType<typeof share>) => void][] = [
+        ["connection", s => (s.connection.pc = s.createPc())],
+        ["SSRC", s => (s.video.ssrc = 2)]
+    ];
+
+    it.each(replacements)("does not carry incidents over to a healthy stream on a new %s", async (_name, replace) => {
+        const s = share();
+        await s.run(60_000);
+
+        s.change(() => {
+            Object.assign(s.rates, { bytes: 30_000, encodeMs: 45 });
+            s.remote.fractionLost = 0.1;
+        });
+        expect(await s.run(12_000)).toEqual(
+            expect.arrayContaining(["encode-latency-spike", "bitrate-degraded", "packet-loss-or-pli"])
+        );
+        s.change(() => (s.rates.frames = 0));
+        expect(await s.run(12_000)).toContain("frame-stall");
+
+        s.change(() => {
+            Object.assign(s.rates, { frames: 30, bytes: 500_000, encodeMs: 5 });
+            s.remote.fractionLost = 0;
+            replace(s);
+        });
+        expect(await s.run(HOUR)).toEqual([]);
+    });
+
+    it.each(replacements)("logs a stall again when the stream on a new %s stalls too", async (_name, replace) => {
+        const s = share();
+        await s.run(60_000);
+
+        s.change(() => (s.rates.frames = 0));
+        expect(await s.run(60_000)).toEqual(["frame-stall"]);
+
+        s.change(() => replace(s));
+        expect(await s.run(60_000)).toEqual(["frame-stall"]);
+        expect(s.events[0].data.stallKind).toBe("encoder");
+
+        s.change(() => (s.rates.frames = 30));
+        expect(await s.run(60_000)).toEqual(["frame-stall-recovered"]);
+        expect(s.events[0].data.durationMs).toBeLessThan(70_000);
+    });
+
+    it.each(replacements)("does not add up software samples from before and after a new %s", async (_name, replace) => {
         const s = share();
         await s.run(60_000);
 
@@ -595,16 +635,52 @@ describe("degradation events", () => {
         expect(await s.run(10_000)).toEqual(["packet-loss-or-pli"]);
     });
 
+    it("does not blame a webcam's packet loss on the share", async () => {
+        const s = share();
+        s.video.remoteId = undefined;
+        s.extraStats.push(["webcam", { type: "remote-inbound-rtp", kind: "video", ssrc: 8, fractionLost: 0.2 }]);
+
+        expect(await s.run(60_000)).toEqual(["stats-baseline"]);
+        expect(s.events[0].data.fractionLost).toBeUndefined();
+    });
+
+    it.each([
+        ["localId", { localId: "out" }],
+        ["SSRC", { ssrc: 1 }]
+    ])("finds the share's loss report by %s when remoteId is missing", async (_name, link) => {
+        const s = share();
+        Object.assign(s.video, { id: "out", remoteId: undefined });
+        Object.assign(s.remote, { ...link, fractionLost: 0.1 });
+        s.extraStats.push(["webcam", { type: "remote-inbound-rtp", kind: "video", ssrc: 8, fractionLost: 0 }]);
+
+        expect(await s.run(12_000)).toContain("packet-loss-or-pli");
+    });
+
+    it("stays quiet for a still window at 1 fps, and still logs a later bitrate drop", async () => {
+        const s = share();
+        Object.assign(s.rates, { frames: 1, sourceFrames: 1, bytes: 1000 });
+        const getStats = vi.spyOn(s.connection.pc, "getStats");
+
+        expect(await s.run(HOUR)).toEqual(["stats-baseline"]);
+        expect(s.events[0].data).toMatchObject({ width: 1920, bitrateKbps: 8 });
+        getStats.mockClear();
+        expect(await s.run(60_000)).toEqual([]);
+        expect(getStats).toHaveBeenCalledTimes(6);
+
+        s.change(() => Object.assign(s.rates, { frames: 30, sourceFrames: 30, bytes: 30_000 }));
+        expect(await s.run(60_000)).toEqual(["bitrate-degraded"]);
+    });
+
     it("logs a drop from 30 fps to 1 fps between slow polls", async () => {
         const s = share();
         await s.run(60_000);
 
         s.change(() => Object.assign(s.rates, { frames: 1, bytes: 1000 }));
-        expect(await s.run(60_000)).toEqual(["bitrate-degraded", "frame-stall"]);
-        expect(s.events[1].data).toMatchObject({ stallKind: "encoder", bitrateKbps: 8 });
+        expect(await s.run(60_000)).toEqual(["frame-stall"]);
+        expect(s.events[0].data).toMatchObject({ stallKind: "encoder", bitrateKbps: 8 });
 
         s.change(() => Object.assign(s.rates, { frames: 30, bytes: 500_000 }));
-        expect(await s.run(60_000)).toEqual(["bitrate-recovered", "frame-stall-recovered"]);
+        expect(await s.run(60_000)).toEqual(["frame-stall-recovered"]);
     });
 
     it("reports once when the share is over, including a track stopped without an ended event", async () => {

@@ -147,6 +147,20 @@ function findLinkedReport(stats: RTCStatsReport, id: string | undefined, type: s
     }
 }
 
+/** Never falls back to another stream's report, whose loss would be blamed on the share. */
+function findRemoteInboundReport(stats: RTCStatsReport, outbound: StatsReport): StatsReport | undefined {
+    const linked: StatsReport | undefined = stats.get(str(outbound, "remoteId") ?? "");
+    if (linked) return linked;
+
+    const id = str(outbound, "id");
+    const ssrc = num(outbound, "ssrc");
+    const reports: StatsReport[] = [...stats.values()].filter(r => r.type === "remote-inbound-rtp");
+    return (
+        reports.find(r => id !== undefined && r.localId === id) ??
+        reports.find(r => ssrc !== undefined && r.ssrc === ssrc)
+    );
+}
+
 function findActiveCandidatePair(stats: RTCStatsReport): StatsReport | undefined {
     const pairs: StatsReport[] = [];
     let selectedId: unknown;
@@ -181,7 +195,7 @@ function extractShareSnapshot(stats: RTCStatsReport, pc: RTCPeerConnection, trac
     const codecId = str(outbound, "codecId");
     const codec: StatsReport | undefined = codecId === undefined ? undefined : stats.get(codecId);
     const source = findLinkedReport(stats, str(outbound, "mediaSourceId"), "media-source");
-    const remote = findLinkedReport(stats, str(outbound, "remoteId"), "remote-inbound-rtp");
+    const remote = findRemoteInboundReport(stats, outbound);
     const pair = findActiveCandidatePair(stats);
     const sender = readSenderParameters(pc, track);
 
@@ -303,7 +317,7 @@ const ENCODE_SPIKE_MS = 30;
 const ENCODE_RECOVERED_MS = 20;
 const MIN_FRAMES_FOR_ENCODE_TIME = 5;
 const BITRATE_RECOVERED_KBPS = 600;
-const MIN_FPS_FOR_BITRATE = 1;
+const MIN_FPS_FOR_BITRATE = 5;
 const MIN_SOURCE_FPS_FOR_STALL = 5;
 const STALLED_FPS = 2;
 const MIN_STALL_MS = 2500;
@@ -378,7 +392,8 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
         } else if (
             bitrateKbps < BITRATE_STALL_KBPS &&
             (curr.frameWidth ?? 0) >= MIN_WIDTH_FOR_BITRATE_STALL &&
-            (frames >= MIN_FRAMES_DELTA || encodedFps >= MIN_FPS_FOR_BITRATE)
+            frames >= MIN_FRAMES_DELTA &&
+            encodedFps >= MIN_FPS_FOR_BITRATE
         ) {
             bitrateSince = curr.timestamp;
             emit("bitrate-degraded", data);
@@ -445,6 +460,14 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
             trackBitrate(interval, curr, data);
             trackStall(interval, curr, data);
             trackLoss(interval, curr, data);
+        },
+        /** Forgets open incidents, which belong to the replaced connection or SSRC. */
+        resetStream() {
+            latencySince = undefined;
+            bitrateSince = undefined;
+            stall = undefined;
+            loss = undefined;
+            lastRemoteTimestamp = undefined;
         },
         isDegraded: () =>
             latencySince !== undefined ||
@@ -566,11 +589,16 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
         if (curr.framesEncoded - last.framesEncoded >= MIN_FRAMES_DELTA) startingUp = false;
     };
 
+    const resetStream = () => {
+        onSoftware = false;
+        degradation.resetStream();
+    };
+
     const observeConnection = () => {
         const pc = deps.getPeerConnection();
         if (pc && connection.observe(pc)) {
             prev = null;
-            onSoftware = false;
+            resetStream();
         }
         return pc;
     };
@@ -594,9 +622,9 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
                 if (curr && (curr.framesEncoded > 0 || (curr.sourceFrames ?? 0) > 0)) {
                     const last = prev;
                     prev = curr;
+                    if (last && last.ssrc !== curr.ssrc) resetStream();
                     degradation.update(last, curr);
 
-                    if (last && last.ssrc !== curr.ssrc) onSoftware = false;
                     // The interval in which encoding starts has too little data to judge the bitrate
                     const canEvaluate = last && last.framesEncoded > 0 && measureInterval(last, curr);
                     if (expectHardwareEncoding && canEvaluate) evaluate(last, curr);

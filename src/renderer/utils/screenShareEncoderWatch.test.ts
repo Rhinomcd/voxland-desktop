@@ -676,11 +676,71 @@ describe("degradation events", () => {
         await s.run(60_000);
 
         s.change(() => Object.assign(s.rates, { frames: 1, bytes: 1000 }));
-        expect(await s.run(60_000)).toEqual(["frame-stall"]);
-        expect(s.events[0].data).toMatchObject({ stallKind: "encoder", bitrateKbps: 8 });
+        expect(await s.run(60_000)).toEqual(["frame-stall", "bitrate-degraded"]);
+        expect(s.events[0].data.stallKind).toBe("encoder");
+        expect(s.events[1].data.bitrateKbps).toBe(8);
 
         s.change(() => Object.assign(s.rates, { frames: 30, bytes: 500_000 }));
+        expect(await s.run(60_000)).toEqual(["bitrate-recovered", "frame-stall-recovered"]);
+    });
+
+    it.each([
+        [3, 3000],
+        [4, 3000],
+        [3, 10_000],
+        [4, 10_000]
+    ])("logs a 30 fps capture encoded at %i fps and 80 kbps when polled every %i ms", async (frames, intervalMs) => {
+        const s = share({ steadyIntervalMs: intervalMs });
+        await s.run(60_000);
+
+        s.change(() => Object.assign(s.rates, { frames, bytes: 10_000 }));
+        expect(await s.run(60_000)).toEqual(["bitrate-degraded", "frame-stall"]);
+        expect(s.events[1].data).toMatchObject({ stallKind: "encoder", bitrateKbps: 80 });
+
+        s.change(() => Object.assign(s.rates, { frames: 30, bytes: 500_000 }));
+        expect(await s.run(60_000)).toEqual(["bitrate-recovered", "frame-stall-recovered"]);
+    });
+
+    it("does not blame the encoder for a pause or resume between slow polls", async () => {
+        const s = share();
+        await s.run(60_000);
+        const getStats = vi.spyOn(s.connection.pc, "getStats");
+        const runToPoll = async () => {
+            getStats.mockClear();
+            while (!getStats.mock.calls.length) await s.run(1000);
+        };
+
+        // Each switch leaves 1 s of frames in a 10 s interval
+        await runToPoll();
+        await s.run(1000);
+
+        s.encoding.active = false;
+        s.change(() => Object.assign(s.rates, { frames: 0, bytes: 0 }));
+        expect(await s.run(20_000)).toEqual(["frame-stall"]);
+        expect(s.events[0].data.stallKind).toBe("paused");
+        await runToPoll();
+        await s.run(9000);
+
+        s.encoding.active = true;
+        s.change(() => Object.assign(s.rates, { frames: 30, bytes: 300_000 }));
         expect(await s.run(60_000)).toEqual(["frame-stall-recovered"]);
+    });
+
+    it.each([
+        ["its own source is identified", "shared"],
+        ["its own source is missing", undefined]
+    ])("does not take a webcam's frame rate for a still window's when %s", async (_name, trackIdentifier) => {
+        const s = share();
+        s.video.mediaSourceId = undefined;
+        Object.assign(s.source, trackIdentifier ? { trackIdentifier } : { type: "unavailable" });
+        Object.assign(s.rates, { frames: 1, sourceFrames: 1, bytes: 1000 });
+        const webcam = { type: "media-source", kind: "video", trackIdentifier: "camera" };
+        s.extraStats.push([
+            "webcam",
+            Object.defineProperty({ ...webcam }, "frames", { get: () => Math.round(Date.now() * 0.03) })
+        ]);
+
+        expect(await s.run(HOUR)).toEqual(["stats-baseline"]);
     });
 
     it("reports once when the share is over, including a track stopped without an ended event", async () => {

@@ -139,12 +139,13 @@ export function extractOutboundVideoSample(stats: RTCStatsReport): OutboundVideo
     return report ? toOutboundVideoSample(report) : null;
 }
 
-function findLinkedReport(stats: RTCStatsReport, id: string | undefined, type: string): StatsReport | undefined {
-    const linked = id === undefined ? undefined : stats.get(id);
+function findMediaSourceReport(stats: RTCStatsReport, outbound: StatsReport, trackId: string): StatsReport | undefined {
+    const linked: StatsReport | undefined = stats.get(str(outbound, "mediaSourceId") ?? "");
     if (linked) return linked;
-    for (const report of stats.values()) {
-        if (report.type === type && report.kind === "video") return report;
-    }
+
+    const reports: StatsReport[] = [...stats.values()].filter(r => r.type === "media-source" && r.kind === "video");
+    const canMatchTrack = reports.some(r => str(r, "trackIdentifier") !== undefined);
+    return canMatchTrack ? reports.find(r => r.trackIdentifier === trackId) : reports[0];
 }
 
 /** Never falls back to another stream's report, whose loss would be blamed on the share. */
@@ -194,7 +195,7 @@ function extractShareSnapshot(stats: RTCStatsReport, pc: RTCPeerConnection, trac
 
     const codecId = str(outbound, "codecId");
     const codec: StatsReport | undefined = codecId === undefined ? undefined : stats.get(codecId);
-    const source = findLinkedReport(stats, str(outbound, "mediaSourceId"), "media-source");
+    const source = findMediaSourceReport(stats, outbound, track.id);
     const remote = findRemoteInboundReport(stats, outbound);
     const pair = findActiveCandidatePair(stats);
     const sender = readSenderParameters(pc, track);
@@ -255,6 +256,8 @@ function measureInterval(prev: ShareSnapshot, curr: ShareSnapshot) {
     return {
         ms,
         frames,
+        // A pause or resume between polls also lowers the averages
+        wasPaused: prev.encodingActive === false || curr.encodingActive === false,
         encodedFps: (frames * 1000) / ms,
         bitrateKbps: Math.round((bytes * 8) / ms),
         encodeMs: encodeTime !== undefined && frames > 0 ? (encodeTime * 1000) / frames : undefined,
@@ -317,9 +320,8 @@ const ENCODE_SPIKE_MS = 30;
 const ENCODE_RECOVERED_MS = 20;
 const MIN_FRAMES_FOR_ENCODE_TIME = 5;
 const BITRATE_RECOVERED_KBPS = 600;
-const MIN_FPS_FOR_BITRATE = 5;
-const MIN_SOURCE_FPS_FOR_STALL = 5;
-const STALLED_FPS = 2;
+/** A still window is captured and encoded below this rate. */
+const MIN_ACTIVE_FPS = 5;
 const MIN_STALL_MS = 2500;
 const LOSS_QUIET_MS = 15_000;
 const LOSS_FRACTION = 0.05;
@@ -384,7 +386,9 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
     };
 
     const trackBitrate = (interval: ShareInterval, curr: ShareSnapshot, data: RendererLogData) => {
-        const { bitrateKbps, frames, encodedFps } = interval;
+        const { bitrateKbps, frames, encodedFps, sourceFps = 0, wasPaused } = interval;
+        const isEncodingActively = encodedFps >= MIN_ACTIVE_FPS && frames >= MIN_FRAMES_DELTA;
+        const isCapturingActively = sourceFps >= MIN_ACTIVE_FPS && frames > 0 && !wasPaused;
         if (bitrateSince !== undefined) {
             if (bitrateKbps < BITRATE_RECOVERED_KBPS) return;
             emit("bitrate-recovered", { ...data, durationMs: Math.round(curr.timestamp - bitrateSince) });
@@ -392,25 +396,23 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
         } else if (
             bitrateKbps < BITRATE_STALL_KBPS &&
             (curr.frameWidth ?? 0) >= MIN_WIDTH_FOR_BITRATE_STALL &&
-            frames >= MIN_FRAMES_DELTA &&
-            encodedFps >= MIN_FPS_FOR_BITRATE
+            (isEncodingActively || isCapturingActively)
         ) {
             bitrateSince = curr.timestamp;
             emit("bitrate-degraded", data);
         }
     };
 
-    const findStall = (interval: ShareInterval, curr: ShareSnapshot): StallKind | null => {
-        const { frames, encodedFps, sourceFps = 0 } = interval;
-        if (encodedFps <= STALLED_FPS && curr.encodingActive === false) return "paused";
-        if (encodedFps <= STALLED_FPS && sourceFps >= MIN_SOURCE_FPS_FOR_STALL) return "encoder";
+    const findStall = ({ frames, encodedFps, sourceFps = 0, wasPaused }: ShareInterval): StallKind | null => {
+        if (encodedFps < MIN_ACTIVE_FPS && wasPaused) return "paused";
+        if (encodedFps < MIN_ACTIVE_FPS && sourceFps >= MIN_ACTIVE_FPS) return "encoder";
         return frames === 0 ? "capture-or-static" : null;
     };
 
     const trackStall = (interval: ShareInterval, curr: ShareSnapshot, data: RendererLogData) => {
         if (track.readyState !== "live" || track.muted || interval.ms < MIN_STALL_MS) return;
 
-        const kind = findStall(interval, curr);
+        const kind = findStall(interval);
         if (kind) {
             if (stall?.kind === kind) return;
             stall = { kind, since: stall?.since ?? curr.timestamp - interval.ms };

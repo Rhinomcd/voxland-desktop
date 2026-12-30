@@ -496,9 +496,10 @@ handle(IpcEvents.VIRT_MIC_START, async (e, request: AudioRequest) => {
     activeData = null;
     stopWhenRendererGoes(e.sender);
     const lookupSucceeded = await applyActiveRequest(venmic);
-    screenShareLog.log("virtmic-start", { kind: request.kind, lookupSucceeded });
+    if (gen !== generation) return;
 
-    if (gen === generation) scheduleRefresh(venmic, gen);
+    screenShareLog.log("virtmic-start", { kind: request.kind, lookupSucceeded });
+    scheduleRefresh(venmic, gen);
 });
 
 handle(IpcEvents.VIRT_MIC_UNMUTE, () => {

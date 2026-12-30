@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import type { RendererLogData, RendererLogEvent } from "shared/screenShareLog";
+
 export interface OutboundVideoSample {
     timestamp: number;
     framesEncoded: number;
@@ -97,22 +99,25 @@ function bool(report: StatsReport | undefined, key: string) {
     return typeof value === "boolean" ? value : undefined;
 }
 
-function findOutboundVideoReport(stats: RTCStatsReport): StatsReport | undefined {
-    let best: StatsReport | undefined;
-    let bestFrames = -1;
-
+function findOutboundVideoReport(stats: RTCStatsReport, trackId?: string): StatsReport | undefined {
+    const reports: StatsReport[] = [];
     for (const report of stats.values()) {
         if (report.type !== "outbound-rtp" || report.kind !== "video") continue;
         const framesEncoded = Number(report.framesEncoded ?? 0);
         const bytesSent = Number(report.bytesSent ?? 0);
-        if (!Number.isFinite(framesEncoded) || !Number.isFinite(bytesSent)) continue;
-
-        if (framesEncoded > bestFrames) {
-            best = report;
-            bestFrames = framesEncoded;
-        }
+        if (Number.isFinite(framesEncoded) && Number.isFinite(bytesSent)) reports.push(report);
     }
 
+    const trackIdOf = (report: StatsReport) => str(stats.get(str(report, "mediaSourceId") ?? ""), "trackIdentifier");
+    const canMatchTrack = trackId !== undefined && reports.some(r => trackIdOf(r) !== undefined);
+    const candidates = canMatchTrack ? reports.filter(r => trackIdOf(r) === trackId) : reports;
+
+    // A layer that was replaced stays in the stats as inactive, often with the most frames
+    const [best] = candidates.sort(
+        (a, b) =>
+            Number(b.active !== false) - Number(a.active !== false) ||
+            Number(b.framesEncoded ?? 0) - Number(a.framesEncoded ?? 0)
+    );
     return best;
 }
 
@@ -170,7 +175,7 @@ function readSenderParameters(pc: RTCPeerConnection, track: MediaStreamTrack) {
 }
 
 function extractShareSnapshot(stats: RTCStatsReport, pc: RTCPeerConnection, track: MediaStreamTrack) {
-    const outbound = findOutboundVideoReport(stats);
+    const outbound = findOutboundVideoReport(stats, track.id);
     if (!outbound) return null;
 
     const codecId = str(outbound, "codecId");
@@ -200,6 +205,7 @@ function extractShareSnapshot(stats: RTCStatsReport, pc: RTCPeerConnection, trac
         sourceHeight: num(source, "height"),
         sourceFrames: num(source, "frames"),
         sourceFramesPerSecond: num(source, "framesPerSecond"),
+        remoteTimestamp: num(remote, "timestamp"),
         packetsLost: num(remote, "packetsLost"),
         fractionLost: num(remote, "fractionLost"),
         roundTripTime: num(remote, "roundTripTime"),
@@ -212,8 +218,7 @@ function extractShareSnapshot(stats: RTCStatsReport, pc: RTCPeerConnection, trac
 }
 
 type ShareSnapshot = NonNullable<ReturnType<typeof extractShareSnapshot>>;
-type EventData = Record<string, unknown>;
-type EmitEvent = (event: string, data: EventData) => void;
+type EmitEvent = (event: RendererLogEvent, data: RendererLogData) => void;
 
 function round(value: number | undefined, digits = 0) {
     return value === undefined ? undefined : Number(value.toFixed(digits));
@@ -232,13 +237,16 @@ function measureInterval(prev: ShareSnapshot, curr: ShareSnapshot) {
     const encodeTime = delta(prev.totalEncodeTime, curr.totalEncodeTime);
     const sendDelay = delta(prev.totalPacketSendDelay, curr.totalPacketSendDelay);
     const packets = delta(prev.packetsSent, curr.packetsSent);
+    const sourceFrames = delta(prev.sourceFrames, curr.sourceFrames);
     return {
         ms,
         frames,
+        encodedFps: (frames * 1000) / ms,
         bitrateKbps: Math.round((bytes * 8) / ms),
         encodeMs: encodeTime !== undefined && frames > 0 ? (encodeTime * 1000) / frames : undefined,
         packetSendDelayMs: sendDelay !== undefined && packets ? (sendDelay * 1000) / packets : undefined,
-        sourceFrames: delta(prev.sourceFrames, curr.sourceFrames),
+        sourceFrames,
+        sourceFps: sourceFrames === undefined ? undefined : (sourceFrames * 1000) / ms,
         framesSent: delta(prev.framesSent, curr.framesSent),
         keyFrames: delta(prev.keyFramesEncoded, curr.keyFramesEncoded),
         pli: delta(prev.pliCount, curr.pliCount),
@@ -249,7 +257,7 @@ function measureInterval(prev: ShareSnapshot, curr: ShareSnapshot) {
 
 type ShareInterval = NonNullable<ReturnType<typeof measureInterval>>;
 
-function describe(curr: ShareSnapshot, interval: ShareInterval | null): EventData {
+function describe(curr: ShareSnapshot, interval: ShareInterval | null): RendererLogData {
     const rtt = curr.roundTripTime ?? curr.currentRoundTripTime;
     return {
         encoder: curr.encoderImplementation,
@@ -295,8 +303,12 @@ const ENCODE_SPIKE_MS = 30;
 const ENCODE_RECOVERED_MS = 20;
 const MIN_FRAMES_FOR_ENCODE_TIME = 5;
 const BITRATE_RECOVERED_KBPS = 600;
+const MIN_FPS_FOR_BITRATE = 1;
+const MIN_SOURCE_FPS_FOR_STALL = 5;
+const STALLED_FPS = 2;
 const MIN_STALL_MS = 2500;
 const LOSS_QUIET_MS = 15_000;
+const LOSS_FRACTION = 0.05;
 
 type StallKind = "encoder" | "capture-or-static" | "paused";
 
@@ -309,8 +321,9 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
     let bitrateSince: number | undefined;
     let stall: { kind: StallKind; since: number } | undefined;
     let loss: { since: number; lastSeen: number; lastLogged: number } | undefined;
+    let lastRemoteTimestamp: number | undefined;
 
-    const trackTransitions = (curr: ShareSnapshot, data: EventData) => {
+    const trackTransitions = (curr: ShareSnapshot, data: RendererLogData) => {
         const nextEncoder = {
             encoderImplementation: curr.encoderImplementation ?? encoder?.encoderImplementation,
             powerEfficientEncoder: curr.powerEfficientEncoder ?? encoder?.powerEfficientEncoder,
@@ -345,7 +358,7 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
         }
     };
 
-    const trackEncodeLatency = (interval: ShareInterval, now: number, data: EventData) => {
+    const trackEncodeLatency = (interval: ShareInterval, now: number, data: RendererLogData) => {
         if (interval.encodeMs === undefined || interval.frames < MIN_FRAMES_FOR_ENCODE_TIME) return;
         if (latencySince === undefined && interval.encodeMs >= ENCODE_SPIKE_MS) {
             latencySince = now;
@@ -356,8 +369,8 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
         }
     };
 
-    const trackBitrate = (interval: ShareInterval, curr: ShareSnapshot, data: EventData) => {
-        const { bitrateKbps, frames } = interval;
+    const trackBitrate = (interval: ShareInterval, curr: ShareSnapshot, data: RendererLogData) => {
+        const { bitrateKbps, frames, encodedFps } = interval;
         if (bitrateSince !== undefined) {
             if (bitrateKbps < BITRATE_RECOVERED_KBPS) return;
             emit("bitrate-recovered", { ...data, durationMs: Math.round(curr.timestamp - bitrateSince) });
@@ -365,20 +378,21 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
         } else if (
             bitrateKbps < BITRATE_STALL_KBPS &&
             (curr.frameWidth ?? 0) >= MIN_WIDTH_FOR_BITRATE_STALL &&
-            frames >= MIN_FRAMES_DELTA
+            (frames >= MIN_FRAMES_DELTA || encodedFps >= MIN_FPS_FOR_BITRATE)
         ) {
             bitrateSince = curr.timestamp;
             emit("bitrate-degraded", data);
         }
     };
 
-    const findStall = ({ frames, sourceFrames = 0 }: ShareInterval, curr: ShareSnapshot): StallKind | null => {
-        if (frames === 0 && curr.encodingActive === false) return "paused";
-        if (sourceFrames >= 10 && frames <= 2) return "encoder";
+    const findStall = (interval: ShareInterval, curr: ShareSnapshot): StallKind | null => {
+        const { frames, encodedFps, sourceFps = 0 } = interval;
+        if (encodedFps <= STALLED_FPS && curr.encodingActive === false) return "paused";
+        if (encodedFps <= STALLED_FPS && sourceFps >= MIN_SOURCE_FPS_FOR_STALL) return "encoder";
         return frames === 0 ? "capture-or-static" : null;
     };
 
-    const trackStall = (interval: ShareInterval, curr: ShareSnapshot, data: EventData) => {
+    const trackStall = (interval: ShareInterval, curr: ShareSnapshot, data: RendererLogData) => {
         if (track.readyState !== "live" || track.muted || interval.ms < MIN_STALL_MS) return;
 
         const kind = findStall(interval, curr);
@@ -396,9 +410,14 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
         }
     };
 
-    const trackLoss = (interval: ShareInterval, curr: ShareSnapshot, data: EventData) => {
+    const trackLoss = (interval: ShareInterval, curr: ShareSnapshot, data: RendererLogData) => {
         const now = curr.timestamp;
-        if ((curr.fractionLost ?? 0) >= 0.05 || (interval.pli ?? 0) >= 3 || (interval.fir ?? 0) >= 2) {
+        // The viewer's last report stays in the stats until a new one arrives
+        const isFreshReport = curr.remoteTimestamp === undefined || curr.remoteTimestamp !== lastRemoteTimestamp;
+        lastRemoteTimestamp = curr.remoteTimestamp ?? lastRemoteTimestamp;
+        const isLossy = isFreshReport && (curr.fractionLost ?? 0) >= LOSS_FRACTION;
+
+        if (isLossy || (interval.pli ?? 0) >= 3 || (interval.fir ?? 0) >= 2) {
             const since = loss?.since ?? now;
             const isDue = !loss || now - loss.lastLogged >= LOSS_QUIET_MS;
             loss = { since, lastSeen: now, lastLogged: isDue ? now : loss!.lastLogged };
@@ -418,7 +437,8 @@ function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
                 baselineLogged = true;
                 emit("stats-baseline", data);
             }
-            trackTransitions(curr, data);
+            // The encoder is unknown until it produces a frame
+            if (curr.framesEncoded > 0) trackTransitions(curr, data);
 
             if (!interval) return;
             trackEncodeLatency(interval, curr.timestamp, data);
@@ -477,6 +497,8 @@ export interface WatchEncoderDeps {
     getPeerConnection: () => RTCPeerConnection | undefined;
     onFinding: (finding: EncoderWatchFinding) => void;
     onEvent?: EmitEvent;
+    /** When false, software encoding is intended and never reported as a finding. Defaults to true. */
+    expectHardwareEncoding?: boolean;
     /** Called once when the watch stops. */
     onStop?: () => void;
     sampleDelayMs?: number;
@@ -490,6 +512,7 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
     const intervalMs = deps.intervalMs ?? 3000;
     const steadyIntervalMs = deps.steadyIntervalMs ?? 10_000;
     const startupAttempts = deps.startupAttempts ?? 6;
+    const expectHardwareEncoding = deps.expectHardwareEncoding ?? true;
 
     const emit: EmitEvent = (event, data) => deps.onEvent?.(event, data);
     const degradation = createDegradationTracker(track, emit);
@@ -545,7 +568,10 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
 
     const observeConnection = () => {
         const pc = deps.getPeerConnection();
-        if (pc && connection.observe(pc)) prev = null;
+        if (pc && connection.observe(pc)) {
+            prev = null;
+            onSoftware = false;
+        }
         return pc;
     };
 
@@ -565,11 +591,15 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
                     return;
                 }
                 const curr = extractShareSnapshot(stats, pc, track);
-                if (curr && curr.framesEncoded > 0) {
+                if (curr && (curr.framesEncoded > 0 || (curr.sourceFrames ?? 0) > 0)) {
                     const last = prev;
                     prev = curr;
                     degradation.update(last, curr);
-                    if (last) evaluate(last, curr);
+
+                    if (last && last.ssrc !== curr.ssrc) onSoftware = false;
+                    // The interval in which encoding starts has too little data to judge the bitrate
+                    const canEvaluate = last && last.framesEncoded > 0 && measureInterval(last, curr);
+                    if (expectHardwareEncoding && canEvaluate) evaluate(last, curr);
                 }
             }
         } catch {

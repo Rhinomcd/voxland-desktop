@@ -13,6 +13,7 @@ import { Settings, State } from "renderer/settings";
 import { isLinux } from "renderer/utils";
 import { getMaxCaptureSize, scaleToPixelCount, toHardwareScale } from "renderer/utils/encodeSize";
 import { type EncoderWatchFinding, startScreenShareEncoderWatch } from "renderer/utils/screenShareEncoderWatch";
+import type { RendererLogData, RendererLogEvent } from "shared/screenShareLog";
 
 import { addPatch } from "./shared";
 
@@ -26,7 +27,7 @@ const trackConnections = new WeakMap<MediaStreamTrack, any>();
 const trackSizes = new WeakMap<MediaStreamTrack, string>();
 const trackScales = new WeakMap<MediaStreamTrack, string>();
 
-function logScreenShare(event: string, data?: Record<string, unknown>) {
+function logScreenShare(event: RendererLogEvent, data?: RendererLogData) {
     if (typeof VesktopNative === "undefined" || !VesktopNative?.debug?.logScreenShare) return;
     try {
         VesktopNative.debug.logScreenShare(event, data).catch(() => {});
@@ -85,7 +86,7 @@ function notifyFinding(finding: EncoderWatchFinding) {
 }
 
 function watchShare(track: MediaStreamTrack) {
-    const log = (event: string, data?: Record<string, unknown>) =>
+    const log = (event: RendererLogEvent, data?: RendererLogData) =>
         logScreenShare(event, { trackId: track.id, ...data });
     const onMute = () => log("share-track-mute");
     const onUnmute = () => log("share-track-unmute");
@@ -98,9 +99,8 @@ function watchShare(track: MediaStreamTrack) {
     startScreenShareEncoderWatch(track, {
         getPeerConnection: () => trackConnections.get(track)?.pc,
         onEvent: log,
-        onFinding: finding => {
-            if (usesHardwareEncoding()) notifyFinding(finding);
-        },
+        expectHardwareEncoding: usesHardwareEncoding(),
+        onFinding: notifyFinding,
         // track.stop() fires no "ended" event, so a share the user stops is noticed on the next poll
         onStop: () => {
             track.removeEventListener("mute", onMute);

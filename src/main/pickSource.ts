@@ -140,8 +140,9 @@ export function createSourcePicker(host: Host, deps: PickSourceDeps) {
             const report = (outcome: SharePickSummary["outcome"], error?: string) =>
                 deps.onPick({
                     kind: target?.kind ?? "unknown",
-                    label: target?.kind === "window" ? target.label : undefined,
-                    windowPid: target?.kind === "window" ? target.window.pid : undefined,
+                    // A window the user decided not to share stays out of the log
+                    ...(outcome === "picked" &&
+                        target?.kind === "window" && { label: target.label, windowPid: target.window.pid }),
                     sourceCount: sources.length,
                     skipped: skipPicker,
                     outcome,

@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { RENDERER_LOG_EVENTS, RENDERER_LOG_KEYS } from "shared/screenShareLog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
     evaluateOutboundVideoSample,
+    extractOutboundVideoSample,
     type OutboundVideoSample,
     startScreenShareEncoderWatch,
     type WatchEncoderDeps
@@ -96,6 +98,19 @@ describe("evaluateOutboundVideoSample", () => {
     });
 });
 
+describe("extractOutboundVideoSample", () => {
+    it("prefers an active layer over an inactive one with more frames", () => {
+        const layer = { type: "outbound-rtp", kind: "video", bytesSent: 1 };
+        const stats = new Map([
+            ["old", { ...layer, active: false, framesEncoded: 9000 }],
+            ["low", { ...layer, active: true, framesEncoded: 10 }],
+            ["high", { ...layer, active: true, framesEncoded: 20 }]
+        ]) as unknown as RTCStatsReport;
+
+        expect(extractOutboundVideoSample(stats)?.framesEncoded).toBe(20);
+    });
+});
+
 describe("startScreenShareEncoderWatch", () => {
     afterEach(() => vi.useRealTimers());
 
@@ -168,7 +183,7 @@ describe("degradation events", () => {
     const HOUR = 3_600_000;
 
     /** Counters that grow with time; tests change the rates and gauges mid-share. */
-    function share() {
+    function share(deps: Partial<WatchEncoderDeps> = {}) {
         const rates = { frames: 30, sourceFrames: 30, bytes: 500_000, encodeMs: 5, pli: 0, fir: 0 };
         const totals = { frames: 0, sourceFrames: 0, bytes: 0, encodeTime: 0, pli: 0, fir: 0 };
         const video: Record<string, unknown> = {
@@ -180,7 +195,10 @@ describe("degradation events", () => {
             qualityLimitationResolutionChanges: 0
         };
         const codec = { mimeType: "video/H264", sdpFmtpLine: "profile-level-id=640034" };
-        const remote = { fractionLost: 0, packetsLost: 0, roundTripTime: 0.02, jitter: 0.001 };
+        const remote: Record<string, unknown> = { fractionLost: 0, packetsLost: 0, roundTripTime: 0.02, jitter: 0.001 };
+        const source: Record<string, unknown> = {};
+        /** Reports besides those of the shared track. */
+        const extraStats: [string, unknown][] = [];
         const encoding = { active: true, scaleResolutionDownBy: 1, maxBitrate: 9_000_000, maxFramerate: 60 };
 
         let last = 0;
@@ -195,7 +213,12 @@ describe("degradation events", () => {
             totals.fir += rates.fir * seconds;
         };
 
-        const track = Object.assign(new EventTarget(), { kind: "video", readyState: "live", muted: false });
+        const track = Object.assign(new EventTarget(), {
+            id: "shared",
+            kind: "video",
+            readyState: "live",
+            muted: false
+        });
         const createPc = () =>
             Object.assign(new EventTarget(), {
                 connectionState: "connected",
@@ -206,6 +229,7 @@ describe("degradation events", () => {
                 getStats: async () => {
                     advance();
                     return new Map<string, unknown>([
+                        ...extraStats,
                         [
                             "out",
                             {
@@ -232,7 +256,8 @@ describe("degradation events", () => {
                                 kind: "video",
                                 width: 2560,
                                 height: 1440,
-                                frames: Math.round(totals.sourceFrames)
+                                frames: Math.round(totals.sourceFrames),
+                                ...source
                             }
                         ],
                         ["remote", { type: "remote-inbound-rtp", kind: "video", ...remote }],
@@ -257,8 +282,13 @@ describe("degradation events", () => {
         const stop = startScreenShareEncoderWatch(track as unknown as MediaStreamTrack, {
             getPeerConnection: () => connection.pc as unknown as RTCPeerConnection,
             onFinding,
-            onEvent: (event, data) => events.push({ event, data }),
-            onStop
+            onEvent: (event, data) => {
+                expect(RENDERER_LOG_EVENTS).toContain(event);
+                expect(RENDERER_LOG_KEYS).toEqual(expect.arrayContaining(Object.keys(data)));
+                events.push({ event, data });
+            },
+            onStop,
+            ...deps
         });
 
         const run = async (ms: number) => {
@@ -276,6 +306,8 @@ describe("degradation events", () => {
             video,
             codec,
             remote,
+            source,
+            extraStats,
             encoding,
             track,
             connection,
@@ -481,6 +513,98 @@ describe("degradation events", () => {
         old.connectionState = "closed";
         old.dispatchEvent(new Event("connectionstatechange"));
         expect(s.events).toEqual([]);
+    });
+
+    const software = { encoderImplementation: "OpenH264", powerEfficientEncoder: false };
+    const hardware = { encoderImplementation: "VaapiVideoEncodeAccelerator", powerEfficientEncoder: true };
+
+    it.each([
+        ["connection", (s: ReturnType<typeof share>) => (s.connection.pc = s.createPc())],
+        ["SSRC", (s: ReturnType<typeof share>) => (s.video.ssrc = 2)]
+    ])("does not add up software samples from before and after a new %s", async (_name, replace) => {
+        const s = share();
+        await s.run(60_000);
+
+        Object.assign(s.video, software);
+        while (!(await s.run(1000)).length);
+        replace(s);
+        // One poll to see the replacement, one software interval on it
+        await s.run(6000);
+        Object.assign(s.video, hardware);
+        await s.run(60_000);
+        expect(s.onFinding).not.toHaveBeenCalled();
+
+        Object.assign(s.video, software);
+        expect(await s.run(60_000)).toContain("watchdog-finding");
+    });
+
+    it("logs an encoder that never produces a frame, and its first frames", async () => {
+        const s = share();
+        s.rates.frames = 0;
+        s.rates.bytes = 0;
+        s.video.encoderImplementation = undefined;
+
+        expect(await s.run(60_000)).toEqual(["frame-stall"]);
+        expect(s.events[0].data).toMatchObject({ stallKind: "encoder", framesEncodedDelta: 0 });
+
+        s.video.encoderImplementation = "VaapiVideoEncodeAccelerator";
+        s.change(() => Object.assign(s.rates, { frames: 30, bytes: 500_000 }));
+        expect(await s.run(60_000)).toEqual(["stats-baseline", "frame-stall-recovered"]);
+        expect(s.onFinding).not.toHaveBeenCalled();
+    });
+
+    it("watches the shared track's stream, not another track's or a replaced layer's", async () => {
+        const s = share();
+        s.source.trackIdentifier = "shared";
+        s.video.active = true;
+        const other = { type: "outbound-rtp", kind: "video", bytesSent: 1e9, framesEncoded: 1e6, frameWidth: 640 };
+        s.extraStats.push(
+            ["camera-source", { type: "media-source", kind: "video", trackIdentifier: "camera" }],
+            ["camera", { ...other, ssrc: 8, active: true, mediaSourceId: "camera-source" }],
+            ["old", { ...other, ssrc: 9, active: false, mediaSourceId: "source" }]
+        );
+
+        expect(await s.run(60_000)).toEqual(["stats-baseline"]);
+        expect(s.events[0].data).toMatchObject({ width: 1920, bitrateKbps: 4000 });
+    });
+
+    it("treats software encoding as normal when hardware encoding is off", async () => {
+        const s = share({ expectHardwareEncoding: false });
+        Object.assign(s.video, software);
+        const getStats = vi.spyOn(s.connection.pc, "getStats");
+
+        expect(await s.run(60_000)).toEqual(["stats-baseline"]);
+        getStats.mockClear();
+        expect(await s.run(60_000)).toEqual([]);
+        expect(getStats).toHaveBeenCalledTimes(6);
+
+        s.change(() => (s.rates.frames = 0));
+        expect(await s.run(60_000)).toEqual(["frame-stall"]);
+        expect(s.onFinding).not.toHaveBeenCalled();
+    });
+
+    it("counts a loss report once, however long it stays in the stats", async () => {
+        const s = share();
+        s.remote.timestamp = 1;
+        await s.run(60_000);
+
+        Object.assign(s.remote, { timestamp: 2, fractionLost: 0.1 });
+        expect(await s.run(120_000)).toEqual(["packet-loss-or-pli", "packet-loss-or-pli-recovered"]);
+
+        s.remote.timestamp = 3;
+        expect(await s.run(10_000)).toEqual(["packet-loss-or-pli"]);
+    });
+
+    it("logs a drop from 30 fps to 1 fps between slow polls", async () => {
+        const s = share();
+        await s.run(60_000);
+
+        s.change(() => Object.assign(s.rates, { frames: 1, bytes: 1000 }));
+        expect(await s.run(60_000)).toEqual(["bitrate-degraded", "frame-stall"]);
+        expect(s.events[1].data).toMatchObject({ stallKind: "encoder", bitrateKbps: 8 });
+
+        s.change(() => Object.assign(s.rates, { frames: 30, bytes: 500_000 }));
+        expect(await s.run(60_000)).toEqual(["bitrate-recovered", "frame-stall-recovered"]);
     });
 
     it("reports once when the share is over, including a track stopped without an ended event", async () => {

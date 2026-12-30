@@ -163,6 +163,30 @@ describe("pickSource", () => {
         expect(picks).toEqual([{ kind: "unknown", sourceCount: 2, skipped: false, outcome: "cancelled" }]);
     });
 
+    it.each([
+        ["cancelled", async () => null],
+        ["cancelled", () => Promise.reject("Aborted")],
+        ["error", () => Promise.reject(new Error("no window"))]
+    ])("leaves the window out of the record when the pick ends as %s", async (outcome, openPicker) => {
+        const picks: SharePickSummary[] = [];
+        const picker = createSourcePicker(wayland, {
+            getSources: async () => sources.slice(0, 1),
+            readCaptureTarget: async () => ({
+                kind: "window",
+                label: "Private",
+                window: { pid: 42, address: "0x1" },
+                pids: [42]
+            }),
+            openPicker,
+            onPick: summary => picks.push(summary)
+        });
+
+        expect(await picker.pickSource(discord)).toBeNull();
+        expect(picks).toMatchObject([{ kind: "window", outcome }]);
+        expect(picks[0]).not.toHaveProperty("label");
+        expect(picks[0]).not.toHaveProperty("windowPid");
+    });
+
     it("shares nothing when listing sources fails", async () => {
         const picks: SharePickSummary[] = [];
         const picker = createSourcePicker(linux, {

@@ -80,8 +80,26 @@ export function evaluateOutboundVideoSample(
     return null;
 }
 
-export function extractOutboundVideoSample(stats: RTCStatsReport): OutboundVideoSample | null {
-    let best: OutboundVideoSample | null = null;
+type StatsReport = Record<string, unknown>;
+
+function num(report: StatsReport | undefined, key: string) {
+    const value = report?.[key];
+    return typeof value === "number" ? value : undefined;
+}
+
+function str(report: StatsReport | undefined, key: string) {
+    const value = report?.[key];
+    return typeof value === "string" ? value : undefined;
+}
+
+function bool(report: StatsReport | undefined, key: string) {
+    const value = report?.[key];
+    return typeof value === "boolean" ? value : undefined;
+}
+
+function findOutboundVideoReport(stats: RTCStatsReport): StatsReport | undefined {
+    let best: StatsReport | undefined;
+    let bestFrames = -1;
 
     for (const report of stats.values()) {
         if (report.type !== "outbound-rtp" || report.kind !== "video") continue;
@@ -89,31 +107,378 @@ export function extractOutboundVideoSample(stats: RTCStatsReport): OutboundVideo
         const bytesSent = Number(report.bytesSent ?? 0);
         if (!Number.isFinite(framesEncoded) || !Number.isFinite(bytesSent)) continue;
 
-        const sample: OutboundVideoSample = {
-            timestamp: Number(report.timestamp ?? Date.now()),
-            framesEncoded,
-            bytesSent,
-            frameWidth: typeof report.frameWidth === "number" ? report.frameWidth : undefined,
-            frameHeight: typeof report.frameHeight === "number" ? report.frameHeight : undefined,
-            encoderImplementation:
-                typeof report.encoderImplementation === "string" ? report.encoderImplementation : undefined,
-            powerEfficientEncoder:
-                typeof report.powerEfficientEncoder === "boolean" ? report.powerEfficientEncoder : undefined,
-            qualityLimitationReason:
-                typeof report.qualityLimitationReason === "string" ? report.qualityLimitationReason : undefined
-        };
-
-        if (!best || sample.framesEncoded > best.framesEncoded) {
-            best = sample;
+        if (framesEncoded > bestFrames) {
+            best = report;
+            bestFrames = framesEncoded;
         }
     }
 
     return best;
 }
 
+function toOutboundVideoSample(report: StatsReport): OutboundVideoSample {
+    return {
+        timestamp: Number(report.timestamp ?? Date.now()),
+        framesEncoded: Number(report.framesEncoded ?? 0),
+        bytesSent: Number(report.bytesSent ?? 0),
+        frameWidth: num(report, "frameWidth"),
+        frameHeight: num(report, "frameHeight"),
+        encoderImplementation: str(report, "encoderImplementation"),
+        powerEfficientEncoder: bool(report, "powerEfficientEncoder"),
+        qualityLimitationReason: str(report, "qualityLimitationReason")
+    };
+}
+
+export function extractOutboundVideoSample(stats: RTCStatsReport): OutboundVideoSample | null {
+    const report = findOutboundVideoReport(stats);
+    return report ? toOutboundVideoSample(report) : null;
+}
+
+function findLinkedReport(stats: RTCStatsReport, id: string | undefined, type: string): StatsReport | undefined {
+    const linked = id === undefined ? undefined : stats.get(id);
+    if (linked) return linked;
+    for (const report of stats.values()) {
+        if (report.type === type && report.kind === "video") return report;
+    }
+}
+
+function findActiveCandidatePair(stats: RTCStatsReport): StatsReport | undefined {
+    const pairs: StatsReport[] = [];
+    let selectedId: unknown;
+    for (const report of stats.values()) {
+        if (report.type === "candidate-pair" && report.state === "succeeded") pairs.push(report);
+        if (report.type === "transport") selectedId ??= report.selectedCandidatePairId;
+    }
+    return pairs.find(p => selectedId !== undefined && p.id === selectedId) ?? pairs.find(p => p.nominated) ?? pairs[0];
+}
+
+function readSenderParameters(pc: RTCPeerConnection, track: MediaStreamTrack) {
+    try {
+        const senders = pc.getSenders().filter(s => s.track?.kind === "video");
+        const params = (senders.find(s => s.track === track) ?? senders[0])?.getParameters();
+        const encoding = params?.encodings?.find(e => e.active) ?? params?.encodings?.[0];
+        return {
+            encodingActive: encoding?.active,
+            degradationPreference: params?.degradationPreference as string | undefined,
+            scaleResolutionDownBy: encoding?.scaleResolutionDownBy,
+            maxBitrate: encoding?.maxBitrate,
+            maxFramerate: encoding?.maxFramerate
+        };
+    } catch {
+        return {};
+    }
+}
+
+function extractShareSnapshot(stats: RTCStatsReport, pc: RTCPeerConnection, track: MediaStreamTrack) {
+    const outbound = findOutboundVideoReport(stats);
+    if (!outbound) return null;
+
+    const codecId = str(outbound, "codecId");
+    const codec: StatsReport | undefined = codecId === undefined ? undefined : stats.get(codecId);
+    const source = findLinkedReport(stats, str(outbound, "mediaSourceId"), "media-source");
+    const remote = findLinkedReport(stats, str(outbound, "remoteId"), "remote-inbound-rtp");
+    const pair = findActiveCandidatePair(stats);
+    const sender = readSenderParameters(pc, track);
+
+    return {
+        ...toOutboundVideoSample(outbound),
+        ...sender,
+        ssrc: num(outbound, "ssrc"),
+        encodingActive: bool(outbound, "active") ?? sender.encodingActive,
+        framesSent: num(outbound, "framesSent"),
+        framesPerSecond: num(outbound, "framesPerSecond"),
+        qualityLimitationResolutionChanges: num(outbound, "qualityLimitationResolutionChanges"),
+        keyFramesEncoded: num(outbound, "keyFramesEncoded"),
+        pliCount: num(outbound, "pliCount"),
+        nackCount: num(outbound, "nackCount"),
+        firCount: num(outbound, "firCount"),
+        packetsSent: num(outbound, "packetsSent"),
+        totalEncodeTime: num(outbound, "totalEncodeTime"),
+        totalPacketSendDelay: num(outbound, "totalPacketSendDelay"),
+        codec: [str(codec, "mimeType"), str(codec, "sdpFmtpLine")].filter(Boolean).join(" ") || undefined,
+        sourceWidth: num(source, "width"),
+        sourceHeight: num(source, "height"),
+        sourceFrames: num(source, "frames"),
+        sourceFramesPerSecond: num(source, "framesPerSecond"),
+        packetsLost: num(remote, "packetsLost"),
+        fractionLost: num(remote, "fractionLost"),
+        roundTripTime: num(remote, "roundTripTime"),
+        jitter: num(remote, "jitter"),
+        availableOutgoingBitrate: num(pair, "availableOutgoingBitrate"),
+        currentRoundTripTime: num(pair, "currentRoundTripTime"),
+        connectionState: pc.connectionState,
+        iceConnectionState: pc.iceConnectionState
+    };
+}
+
+type ShareSnapshot = NonNullable<ReturnType<typeof extractShareSnapshot>>;
+type EventData = Record<string, unknown>;
+type EmitEvent = (event: string, data: EventData) => void;
+
+function round(value: number | undefined, digits = 0) {
+    return value === undefined ? undefined : Number(value.toFixed(digits));
+}
+
+function delta(prev: number | undefined, curr: number | undefined) {
+    return prev === undefined || curr === undefined ? undefined : curr - prev;
+}
+
+function measureInterval(prev: ShareSnapshot, curr: ShareSnapshot) {
+    const ms = curr.timestamp - prev.timestamp;
+    const frames = curr.framesEncoded - prev.framesEncoded;
+    const bytes = curr.bytesSent - prev.bytesSent;
+    if (prev.ssrc !== curr.ssrc || ms <= 0 || frames < 0 || bytes < 0) return null;
+
+    const encodeTime = delta(prev.totalEncodeTime, curr.totalEncodeTime);
+    const sendDelay = delta(prev.totalPacketSendDelay, curr.totalPacketSendDelay);
+    const packets = delta(prev.packetsSent, curr.packetsSent);
+    return {
+        ms,
+        frames,
+        bitrateKbps: Math.round((bytes * 8) / ms),
+        encodeMs: encodeTime !== undefined && frames > 0 ? (encodeTime * 1000) / frames : undefined,
+        packetSendDelayMs: sendDelay !== undefined && packets ? (sendDelay * 1000) / packets : undefined,
+        sourceFrames: delta(prev.sourceFrames, curr.sourceFrames),
+        framesSent: delta(prev.framesSent, curr.framesSent),
+        keyFrames: delta(prev.keyFramesEncoded, curr.keyFramesEncoded),
+        pli: delta(prev.pliCount, curr.pliCount),
+        fir: delta(prev.firCount, curr.firCount),
+        nack: delta(prev.nackCount, curr.nackCount)
+    };
+}
+
+type ShareInterval = NonNullable<ReturnType<typeof measureInterval>>;
+
+function describe(curr: ShareSnapshot, interval: ShareInterval | null): EventData {
+    const rtt = curr.roundTripTime ?? curr.currentRoundTripTime;
+    return {
+        encoder: curr.encoderImplementation,
+        powerEfficientEncoder: curr.powerEfficientEncoder,
+        codec: curr.codec,
+        width: curr.frameWidth,
+        height: curr.frameHeight,
+        sourceWidth: curr.sourceWidth,
+        sourceHeight: curr.sourceHeight,
+        fps: curr.framesPerSecond,
+        sourceFps: round(curr.sourceFramesPerSecond, 1),
+        qualityLimitationReason: curr.qualityLimitationReason,
+        qualityLimitationResolutionChanges: curr.qualityLimitationResolutionChanges,
+        encodingActive: curr.encodingActive,
+        degradationPreference: curr.degradationPreference,
+        scaleResolutionDownBy: round(curr.scaleResolutionDownBy, 4),
+        maxBitrate: curr.maxBitrate,
+        maxFramerate: curr.maxFramerate,
+        availableOutgoingBitrate: round(curr.availableOutgoingBitrate),
+        packetsLost: curr.packetsLost,
+        fractionLost: round(curr.fractionLost, 4),
+        rttMs: rtt === undefined ? undefined : round(rtt * 1000, 1),
+        jitterMs: curr.jitter === undefined ? undefined : round(curr.jitter * 1000, 1),
+        connectionState: curr.connectionState,
+        iceConnectionState: curr.iceConnectionState,
+        ...(interval && {
+            intervalMs: Math.round(interval.ms),
+            bitrateKbps: interval.bitrateKbps,
+            encodeMs: round(interval.encodeMs, 2),
+            packetSendDelayMs: round(interval.packetSendDelayMs, 2),
+            framesEncodedDelta: interval.frames,
+            framesSentDelta: interval.framesSent,
+            sourceFramesDelta: interval.sourceFrames,
+            keyFramesDelta: interval.keyFrames,
+            pliDelta: interval.pli,
+            firDelta: interval.fir,
+            nackDelta: interval.nack
+        })
+    };
+}
+
+const ENCODE_SPIKE_MS = 30;
+const ENCODE_RECOVERED_MS = 20;
+const MIN_FRAMES_FOR_ENCODE_TIME = 5;
+const BITRATE_RECOVERED_KBPS = 600;
+const MIN_STALL_MS = 2500;
+const LOSS_QUIET_MS = 15_000;
+
+type StallKind = "encoder" | "capture-or-static" | "paused";
+
+function createDegradationTracker(track: MediaStreamTrack, emit: EmitEvent) {
+    let baselineLogged = false;
+    let encoder: Pick<ShareSnapshot, "encoderImplementation" | "powerEfficientEncoder" | "codec"> | undefined;
+    let limitation: string | undefined;
+    let size: { width: number; height: number } | undefined;
+    let latencySince: number | undefined;
+    let bitrateSince: number | undefined;
+    let stall: { kind: StallKind; since: number } | undefined;
+    let loss: { since: number; lastSeen: number; lastLogged: number } | undefined;
+
+    const trackTransitions = (curr: ShareSnapshot, data: EventData) => {
+        const nextEncoder = {
+            encoderImplementation: curr.encoderImplementation ?? encoder?.encoderImplementation,
+            powerEfficientEncoder: curr.powerEfficientEncoder ?? encoder?.powerEfficientEncoder,
+            codec: curr.codec ?? encoder?.codec
+        };
+        if (
+            encoder &&
+            (encoder.encoderImplementation !== nextEncoder.encoderImplementation ||
+                encoder.powerEfficientEncoder !== nextEncoder.powerEfficientEncoder ||
+                encoder.codec !== nextEncoder.codec)
+        ) {
+            emit("encoder-change", {
+                ...data,
+                previousEncoder: encoder.encoderImplementation,
+                previousPowerEfficientEncoder: encoder.powerEfficientEncoder,
+                previousCodec: encoder.codec
+            });
+        }
+        encoder = nextEncoder;
+
+        const nextLimitation = curr.qualityLimitationReason ?? limitation;
+        if (limitation !== undefined && nextLimitation !== limitation) {
+            emit("quality-limitation-change", { ...data, previousReason: limitation });
+        }
+        limitation = nextLimitation;
+
+        if (curr.frameWidth && curr.frameHeight) {
+            if (size && (size.width !== curr.frameWidth || size.height !== curr.frameHeight)) {
+                emit("resolution-change", { ...data, previousWidth: size.width, previousHeight: size.height });
+            }
+            size = { width: curr.frameWidth, height: curr.frameHeight };
+        }
+    };
+
+    const trackEncodeLatency = (interval: ShareInterval, now: number, data: EventData) => {
+        if (interval.encodeMs === undefined || interval.frames < MIN_FRAMES_FOR_ENCODE_TIME) return;
+        if (latencySince === undefined && interval.encodeMs >= ENCODE_SPIKE_MS) {
+            latencySince = now;
+            emit("encode-latency-spike", data);
+        } else if (latencySince !== undefined && interval.encodeMs < ENCODE_RECOVERED_MS) {
+            emit("encode-latency-recovered", { ...data, durationMs: Math.round(now - latencySince) });
+            latencySince = undefined;
+        }
+    };
+
+    const trackBitrate = (interval: ShareInterval, curr: ShareSnapshot, data: EventData) => {
+        const { bitrateKbps, frames } = interval;
+        if (bitrateSince !== undefined) {
+            if (bitrateKbps < BITRATE_RECOVERED_KBPS) return;
+            emit("bitrate-recovered", { ...data, durationMs: Math.round(curr.timestamp - bitrateSince) });
+            bitrateSince = undefined;
+        } else if (
+            bitrateKbps < BITRATE_STALL_KBPS &&
+            (curr.frameWidth ?? 0) >= MIN_WIDTH_FOR_BITRATE_STALL &&
+            frames >= MIN_FRAMES_DELTA
+        ) {
+            bitrateSince = curr.timestamp;
+            emit("bitrate-degraded", data);
+        }
+    };
+
+    const findStall = ({ frames, sourceFrames = 0 }: ShareInterval, curr: ShareSnapshot): StallKind | null => {
+        if (frames === 0 && curr.encodingActive === false) return "paused";
+        if (sourceFrames >= 10 && frames <= 2) return "encoder";
+        return frames === 0 ? "capture-or-static" : null;
+    };
+
+    const trackStall = (interval: ShareInterval, curr: ShareSnapshot, data: EventData) => {
+        if (track.readyState !== "live" || track.muted || interval.ms < MIN_STALL_MS) return;
+
+        const kind = findStall(interval, curr);
+        if (kind) {
+            if (stall?.kind === kind) return;
+            stall = { kind, since: stall?.since ?? curr.timestamp - interval.ms };
+            emit("frame-stall", { ...data, stallKind: kind });
+        } else if (stall) {
+            emit("frame-stall-recovered", {
+                ...data,
+                stallKind: stall.kind,
+                durationMs: Math.round(curr.timestamp - stall.since)
+            });
+            stall = undefined;
+        }
+    };
+
+    const trackLoss = (interval: ShareInterval, curr: ShareSnapshot, data: EventData) => {
+        const now = curr.timestamp;
+        if ((curr.fractionLost ?? 0) >= 0.05 || (interval.pli ?? 0) >= 3 || (interval.fir ?? 0) >= 2) {
+            const since = loss?.since ?? now;
+            const isDue = !loss || now - loss.lastLogged >= LOSS_QUIET_MS;
+            loss = { since, lastSeen: now, lastLogged: isDue ? now : loss!.lastLogged };
+            if (isDue) emit("packet-loss-or-pli", { ...data, ongoingMs: Math.round(now - since) });
+        } else if (loss && now - loss.lastSeen >= LOSS_QUIET_MS) {
+            emit("packet-loss-or-pli-recovered", { ...data, durationMs: Math.round(loss.lastSeen - loss.since) });
+            loss = undefined;
+        }
+    };
+
+    return {
+        update(prev: ShareSnapshot | null, curr: ShareSnapshot) {
+            const interval = prev && measureInterval(prev, curr);
+            const data = describe(curr, interval);
+
+            if (!baselineLogged && interval && interval.frames > 0) {
+                baselineLogged = true;
+                emit("stats-baseline", data);
+            }
+            trackTransitions(curr, data);
+
+            if (!interval) return;
+            trackEncodeLatency(interval, curr.timestamp, data);
+            trackBitrate(interval, curr, data);
+            trackStall(interval, curr, data);
+            trackLoss(interval, curr, data);
+        },
+        isDegraded: () =>
+            latencySince !== undefined ||
+            bitrateSince !== undefined ||
+            stall?.kind === "encoder" ||
+            loss !== undefined ||
+            (limitation !== undefined && limitation !== "none")
+    };
+}
+
+function createConnectionStateTracker(emit: EmitEvent) {
+    let pc: RTCPeerConnection | undefined;
+    let connectionState: string | undefined;
+    let iceConnectionState: string | undefined;
+
+    const check = () => {
+        if (!pc || (pc.connectionState === connectionState && pc.iceConnectionState === iceConnectionState)) return;
+        const previous = { previousConnectionState: connectionState, previousIceConnectionState: iceConnectionState };
+        ({ connectionState, iceConnectionState } = pc);
+        emit("pc-state-change", { connectionState, iceConnectionState, ...previous });
+    };
+
+    const detach = () => {
+        pc?.removeEventListener?.("connectionstatechange", check);
+        pc?.removeEventListener?.("iceconnectionstatechange", check);
+    };
+
+    return {
+        /** Returns whether the share moved to another connection. */
+        observe(next: RTCPeerConnection) {
+            if (next === pc) {
+                check();
+                return false;
+            }
+
+            const moved = pc !== undefined;
+            detach();
+            pc = next;
+            pc.addEventListener?.("connectionstatechange", check);
+            pc.addEventListener?.("iceconnectionstatechange", check);
+            if (moved) check();
+            else ({ connectionState, iceConnectionState } = pc);
+            return moved;
+        },
+        detach
+    };
+}
+
 export interface WatchEncoderDeps {
     getPeerConnection: () => RTCPeerConnection | undefined;
     onFinding: (finding: EncoderWatchFinding) => void;
+    onEvent?: EmitEvent;
+    /** Called once when the watch stops. */
+    onStop?: () => void;
     sampleDelayMs?: number;
     intervalMs?: number;
     steadyIntervalMs?: number;
@@ -123,14 +488,19 @@ export interface WatchEncoderDeps {
 export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: WatchEncoderDeps): () => void {
     const sampleDelayMs = deps.sampleDelayMs ?? 6000;
     const intervalMs = deps.intervalMs ?? 3000;
-    const steadyIntervalMs = deps.steadyIntervalMs ?? 30_000;
+    const steadyIntervalMs = deps.steadyIntervalMs ?? 10_000;
     const startupAttempts = deps.startupAttempts ?? 6;
+
+    const emit: EmitEvent = (event, data) => deps.onEvent?.(event, data);
+    const degradation = createDegradationTracker(track, emit);
+    const connection = createConnectionStateTracker(emit);
 
     let stopped = false;
     let attempts = 0;
     let startingUp = true;
     let onSoftware = false;
-    let prev: OutboundVideoSample | null = null;
+    let reportedFallback = false;
+    let prev: ShareSnapshot | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanup = () => {
@@ -140,7 +510,9 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
             clearTimeout(timer);
             timer = null;
         }
+        connection.detach();
         track.removeEventListener("ended", cleanup);
+        deps.onStop?.();
     };
 
     const scheduleNext = (delay: number) => {
@@ -152,6 +524,31 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
 
     const isEnded = () => stopped || track.readyState === "ended";
 
+    const reportFinding = (finding: EncoderWatchFinding) => {
+        emit("watchdog-finding", { ...finding });
+        deps.onFinding(finding);
+    };
+
+    const evaluate = (last: ShareSnapshot, curr: ShareSnapshot) => {
+        const finding = evaluateOutboundVideoSample(last, curr);
+        const wasOnSoftware = onSoftware;
+        onSoftware = finding?.kind === "cpu-fallback";
+        // Resizing the shared window can use the software encoder for a moment
+        if (finding && onSoftware && wasOnSoftware && !reportedFallback) {
+            reportedFallback = true;
+            reportFinding(finding);
+        }
+        // A still picture also sends little data, so a low bitrate only counts at the start
+        if (finding?.kind === "bitrate-stall" && startingUp && !reportedFallback) reportFinding(finding);
+        if (curr.framesEncoded - last.framesEncoded >= MIN_FRAMES_DELTA) startingUp = false;
+    };
+
+    const observeConnection = () => {
+        const pc = deps.getPeerConnection();
+        if (pc && connection.observe(pc)) prev = null;
+        return pc;
+    };
+
     const poll = async () => {
         if (isEnded()) {
             cleanup();
@@ -160,30 +557,19 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
 
         attempts++;
         try {
-            const pc = deps.getPeerConnection();
+            const pc = observeConnection();
             if (pc && pc.connectionState !== "closed") {
                 const stats = await pc.getStats();
                 if (isEnded()) {
                     cleanup();
                     return;
                 }
-                const curr = extractOutboundVideoSample(stats);
+                const curr = extractShareSnapshot(stats, pc, track);
                 if (curr && curr.framesEncoded > 0) {
-                    if (prev) {
-                        const finding = evaluateOutboundVideoSample(prev, curr);
-                        const wasOnSoftware = onSoftware;
-                        onSoftware = finding?.kind === "cpu-fallback";
-                        // Resizing the shared window can use the software encoder for a moment
-                        if (finding && onSoftware && wasOnSoftware) {
-                            deps.onFinding(finding);
-                            cleanup();
-                            return;
-                        }
-                        // A still picture also sends little data, so a low bitrate only counts at the start
-                        if (finding?.kind === "bitrate-stall" && startingUp) deps.onFinding(finding);
-                        if (curr.framesEncoded - prev.framesEncoded >= MIN_FRAMES_DELTA) startingUp = false;
-                    }
+                    const last = prev;
                     prev = curr;
+                    degradation.update(last, curr);
+                    if (last) evaluate(last, curr);
                 }
             }
         } catch {
@@ -191,10 +577,11 @@ export function startScreenShareEncoderWatch(track: MediaStreamTrack, deps: Watc
         }
 
         if (attempts >= startupAttempts) startingUp = false;
-        scheduleNext(startingUp || onSoftware ? intervalMs : steadyIntervalMs);
+        scheduleNext(startingUp || onSoftware || degradation.isDegraded() ? intervalMs : steadyIntervalMs);
     };
 
     track.addEventListener("ended", cleanup, { once: true });
+    observeConnection();
     scheduleNext(sampleDelayMs);
     return cleanup;
 }

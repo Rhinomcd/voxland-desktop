@@ -12,7 +12,7 @@ import { screenShareSession } from "renderer/ipcCommands";
 import { Settings, State } from "renderer/settings";
 import { isLinux } from "renderer/utils";
 import { getMaxCaptureSize, scaleToPixelCount, toHardwareScale } from "renderer/utils/encodeSize";
-import { startScreenShareEncoderWatch } from "renderer/utils/screenShareEncoderWatch";
+import { type EncoderWatchFinding, startScreenShareEncoderWatch } from "renderer/utils/screenShareEncoderWatch";
 
 import { addPatch } from "./shared";
 
@@ -24,6 +24,26 @@ const VIDEO_RESOLUTION_SCALE = 1;
 // The connection each shared track is sent on. Discord can move a track to a new one mid-share
 const trackConnections = new WeakMap<MediaStreamTrack, any>();
 const trackSizes = new WeakMap<MediaStreamTrack, string>();
+const trackScales = new WeakMap<MediaStreamTrack, string>();
+
+function logScreenShare(event: string, data?: Record<string, unknown>) {
+    if (typeof VesktopNative === "undefined" || !VesktopNative?.debug?.logScreenShare) return;
+    try {
+        VesktopNative.debug.logScreenShare(event, data).catch(() => {});
+    } catch {}
+}
+
+const REPEATED_ERROR_MS = 60_000;
+const lastErrors = new Map<string, { error: string; at: number }>();
+
+// Discord calls some patches every second, so an error that keeps happening is logged once a minute
+function logShareError(operation: string, e: unknown) {
+    const error = String(e);
+    const last = lastErrors.get(operation);
+    if (last?.error === error && Date.now() - last.at < REPEATED_ERROR_MS) return;
+    lastErrors.set(operation, { error, at: Date.now() });
+    logScreenShare("share-error", { operation, error });
+}
 
 // resolution 0 means source resolution
 function getStreamQuality() {
@@ -46,6 +66,48 @@ let hardwareEncoding: boolean | undefined;
 function usesHardwareEncoding() {
     return (hardwareEncoding ??=
         isLinux && !!Settings.store.hardwareVideoEncoding && VesktopNative.app.getEnableHardwareAcceleration());
+}
+
+function notifyFinding(finding: EncoderWatchFinding) {
+    if (finding.kind === "cpu-fallback") {
+        logger.warn("Screenshare fell back to CPU encoding", finding);
+        showToast({
+            text: `Screenshare fell back to CPU encoding (${finding.encoder}). Relaunch Voxland between calls to restore GPU encoding.`,
+            variant: "critical"
+        });
+    } else {
+        logger.warn("Screenshare encoder bitrate stalled", finding);
+        showToast({
+            text: `Screenshare bitrate is stuck low (~${finding.bitrateKbps} kbps at ${finding.width}x${finding.height}) — GPU encoder may not be reconfiguring.`,
+            variant: "critical"
+        });
+    }
+}
+
+function watchShare(track: MediaStreamTrack) {
+    const log = (event: string, data?: Record<string, unknown>) =>
+        logScreenShare(event, { trackId: track.id, ...data });
+    const onMute = () => log("share-track-mute");
+    const onUnmute = () => log("share-track-unmute");
+    let endedByCapture = false;
+
+    track.addEventListener("mute", onMute);
+    track.addEventListener("unmute", onUnmute);
+    track.addEventListener("ended", () => (endedByCapture = true), { once: true });
+
+    startScreenShareEncoderWatch(track, {
+        getPeerConnection: () => trackConnections.get(track)?.pc,
+        onEvent: log,
+        onFinding: finding => {
+            if (usesHardwareEncoding()) notifyFinding(finding);
+        },
+        // track.stop() fires no "ended" event, so a share the user stops is noticed on the next poll
+        onStop: () => {
+            track.removeEventListener("mute", onMute);
+            track.removeEventListener("unmute", onUnmute);
+            log("share-end", { reason: endedByCapture ? "capture-ended" : "stopped" });
+        }
+    });
 }
 
 // conn is the web MediaEngine's connection
@@ -71,26 +133,19 @@ function applyStreamQuality(conn: any, track: MediaStreamTrack) {
 
     const isWatched = trackConnections.has(track);
     trackConnections.set(track, conn);
-    if (usesHardwareEncoding() && !isWatched) {
-        startScreenShareEncoderWatch(track, {
-            getPeerConnection: () => trackConnections.get(track)?.pc,
-            onFinding: finding => {
-                if (finding.kind === "cpu-fallback") {
-                    logger.warn("Screenshare fell back to CPU encoding", finding);
-                    showToast({
-                        text: `Screenshare fell back to CPU encoding (${finding.encoder}). Relaunch Voxland between calls to restore GPU encoding.`,
-                        variant: "critical"
-                    });
-                } else {
-                    logger.warn("Screenshare encoder bitrate stalled", finding);
-                    showToast({
-                        text: `Screenshare bitrate is stuck low (~${finding.bitrateKbps} kbps at ${finding.width}x${finding.height}) — GPU encoder may not be reconfiguring.`,
-                        variant: "critical"
-                    });
-                }
-            }
-        });
-    }
+    logScreenShare(isWatched ? "share-quality-update" : "share-start", {
+        trackId: track.id,
+        width,
+        height,
+        frameRate,
+        resolution,
+        bitrateMax,
+        captureFrameRate: settings.frameRate,
+        displaySurface: settings.displaySurface,
+        contentHint: track.contentHint,
+        hardwareEncoding: usesHardwareEncoding()
+    });
+    if (!isWatched) watchShare(track);
 }
 
 addPatch({
@@ -155,6 +210,7 @@ addPatch({
             applyStreamQuality(conn, track);
         } catch (e) {
             logger.error("Failed to apply stream quality", e);
+            logShareError("apply-stream-quality", e);
         }
     },
 
@@ -164,32 +220,51 @@ addPatch({
         try {
             if (!track || !usesHardwareEncoding()) return scale;
             const { width, height } = track.getSettings();
-            return width && height ? toHardwareScale({ width, height }, scale ?? 1) : scale;
+            if (!width || !height) return scale;
+
+            const appliedScale = toHardwareScale({ width, height }, scale ?? 1);
+            const key = `${width}x${height}:${scale}:${appliedScale}`;
+            if (trackScales.get(track) !== key) {
+                trackScales.set(track, key);
+                logScreenShare("share-scale-adjust", {
+                    trackId: track.id,
+                    width,
+                    height,
+                    requestedScale: scale,
+                    appliedScale
+                });
+            }
+            return appliedScale;
         } catch (e) {
             logger.error("Failed to pick a hardware encoder scale", e);
+            logShareError("pick-hardware-scale", e);
             return scale;
         }
     },
 
     keepHardwareEncoding(conn: any) {
         try {
-            if (!usesHardwareEncoding()) return false;
-
+            const hardware = usesHardwareEncoding();
             const track: MediaStreamTrack | null = conn.streamVideoTrack;
             if (track) {
                 const { width, height } = track.getSettings();
                 const size = `${width}x${height}`;
-                if (trackSizes.get(track) !== size) {
+                const previousSize = trackSizes.get(track);
+                if (previousSize !== size) {
                     trackSizes.set(track, size);
+                    if (previousSize) logScreenShare("share-resize", { trackId: track.id, previousSize, size });
                     // The shared window was resized, so the scale may no longer give an even size
-                    conn.setVideoEncoderParameters([
-                        { parameter: VIDEO_RESOLUTION_SCALE, value: conn.requestedVideoScale }
-                    ]);
+                    if (hardware) {
+                        conn.setVideoEncoderParameters([
+                            { parameter: VIDEO_RESOLUTION_SCALE, value: conn.requestedVideoScale }
+                        ]);
+                    }
                 }
             }
-            return true;
+            return hardware;
         } catch (e) {
             logger.error("Failed to keep the hardware encoder", e);
+            logShareError("keep-hardware-encoding", e);
             return false;
         }
     },
@@ -217,10 +292,12 @@ addPatch({
                     conn.handleVideo(conn.input.getVideoStreamId());
                 } catch (e) {
                     logger.error("Failed to update stream quality", e);
+                    logShareError("update-stream-quality", e);
                 }
             }
         } catch (e) {
             logger.error("Failed to update ongoing stream", e);
+            logShareError("update-ongoing-stream", e);
         }
     }
 });
@@ -230,7 +307,8 @@ async function getVirtmic() {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const audioDevice = devices.find(({ label }) => label === "vencord-screen-share");
         return audioDevice?.deviceId;
-    } catch {
+    } catch (e) {
+        logShareError("find-virtmic", e);
         return null;
     }
 }
@@ -249,10 +327,14 @@ async function pickStream(mediaDevices: MediaDevices, opts?: DisplayMediaStreamO
 
     const pick = await openScreenSharePicker([source.device], true).catch(() => null);
     if (!pick) throw aborted();
-    await screenShareSession.start(pick).catch(e => logger.error("Failed to set up venmic", e));
+    await screenShareSession.start(pick).catch(e => {
+        logger.error("Failed to set up venmic", e);
+        logShareError("start-virtmic", e);
+    });
     try {
         return await openCaptureDevice(source.device.id);
     } catch (e) {
+        logShareError("open-capture-device", e);
         await screenShareSession.stop();
         throw e;
     }
@@ -271,6 +353,7 @@ navigator.mediaDevices.getDisplayMedia = async function (opts) {
         await track.applyConstraints(getTrackConstraints(resolution, frameRate));
     } catch (e) {
         logger.error("Failed to apply constraints", e);
+        logShareError("apply-constraints", e);
     }
 
     FluxDispatcher.dispatch({
@@ -283,6 +366,7 @@ navigator.mediaDevices.getDisplayMedia = async function (opts) {
     try {
         await attachVirtmic(stream);
     } catch (e) {
+        logShareError("attach-virtmic", e);
         stream.getTracks().forEach(t => t.stop());
         await screenShareSession.stop();
         throw e;
